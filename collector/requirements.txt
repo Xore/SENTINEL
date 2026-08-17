@@ -16,7 +16,7 @@ grpcio-status==1.83.0
 
 # Config validation
 pydantic==2.13.4
-pydantic-settings==2.14.2
+pydantic-settings==2.15.0
 PyYAML==6.0.3
 
 # HTTP probing
@@ -29,7 +29,7 @@ dnspython==2.8.0
 pysnmp==6.2.6
 
 # Modbus (OT)
-pymodbus==3.14.0
+pymodbus==3.15.0
 
 # Packet capture (broadcast/multicast top-talker)
 scapy==2.7.0
