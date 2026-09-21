@@ -11,8 +11,8 @@
 # compatible pair (verified with `pip check`).
 opentelemetry-sdk==1.44.0
 opentelemetry-exporter-otlp-proto-grpc==1.44.0
-grpcio==1.83.1
-grpcio-status==1.83.1
+grpcio==1.84.0
+grpcio-status==1.84.0
 
 # Config validation
 pydantic==2.13.5
