@@ -9,8 +9,8 @@
 # opentelemetry-proto 1.25.0 requires protobuf<5.0 but grpcio-status 1.64.1
 # requires protobuf>=5.26.1. Bumped both stacks to the latest mutually
 # compatible pair (verified with `pip check`).
-opentelemetry-sdk==1.44.0
-opentelemetry-exporter-otlp-proto-grpc==1.44.0
+opentelemetry-sdk==1.45.0
+opentelemetry-exporter-otlp-proto-grpc==1.45.0
 grpcio==1.84.0
 grpcio-status==1.84.0
 
@@ -45,4 +45,4 @@ structlog==24.4.0
 
 # Event loop (Linux-only speedup; soft dependency — see
 # docs/guides/ASYNCIO-OPTIMIZATION.md §7, collector/__main__.py's import guard)
-uvloop==0.22.1; sys_platform == "linux"
+uvloop==0.23.0; sys_platform == "linux"
