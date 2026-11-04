@@ -3,7 +3,7 @@
 
 > **Date:** 2026-07-25 (revised against ARCHITECTURE-V2.md)  
 > **Scope:** Full ML pipeline for learning normal network behaviour and detecting anomalies after a learning phase. Covers data storage strategy, model selection, training lifecycle, concept drift handling, and integration with the v2 service architecture.  
-> **Architecture basis:** `docs/architecture/ARCHITECTURE-V2.md` — services are `backend/analyse/` (Python), `backend/ingest/` (Go), `backend/api/` (Go/Gin), storage is VictoriaMetrics + PostgreSQL, frontend is SvelteKit. **No Flask dashboard. No `monitor/` aggregator.**  
+> **Architecture basis:** `docs/architecture/ARCHITECTURE-V2.md` — services are `backend/analyse/` (Python), `backend/ingest/` (Go), `backend/api/` (Go/Gin), storage is VictoriaMetrics + PostgreSQL, frontend is TanStack SPA. **No Flask dashboard. No `monitor/` aggregator.**  
 > **Academic basis:** Cited throughout — all design decisions are grounded in peer-reviewed literature.
 
 ---
@@ -139,7 +139,7 @@ CREATE TABLE ml_drift_events (
 );
 ```
 
-These tables are read by the `backend/api/` (Go/Gin) service and exposed at `GET /api/v1/ml/state` and `GET /api/v1/ml/drift-events` for the SvelteKit frontend.
+These tables are read by the `backend/api/` (Go/Gin) service and exposed at `GET /api/v1/ml/state` and `GET /api/v1/ml/drift-events` for the TanStack frontend (ADR 0013).
 
 ### 3.3 Feature Engineering
 
@@ -271,7 +271,7 @@ ACCUMULATING → TRAINING → ACTIVE → RETRAINING
 | `ACTIVE` | Model trained, threshold derived, ONNX session loaded | ✅ Active | ✅ Active |
 | `RETRAINING` | ADWIN drift confirmed; new training subprocess running | ✅ Active | ⚠️ Score from old model (flagged stale in PostgreSQL) |
 
-State transitions are written to `ml_model_state` by `backend/analyse/`. The `backend/api/` (Go/Gin) service reads this table and exposes it at `GET /api/v1/ml/state` for the SvelteKit frontend. State changes are also published via **PostgreSQL LISTEN/NOTIFY** on channel `ml_state_channel` — the same mechanism used for anomaly push to WebSocket clients (per ARCHITECTURE-V2.md section 5).
+State transitions are written to `ml_model_state` by `backend/analyse/`. The `backend/api/` (Go/Gin) service reads this table and exposes it at `GET /api/v1/ml/state` for the TanStack frontend (ADR 0013). State changes are also published via **PostgreSQL LISTEN/NOTIFY** on channel `ml_state_channel` — the same mechanism used for anomaly push to WebSocket clients (per ARCHITECTURE-V2.md section 5).
 
 ### 5.2 Contamination-Safe Data Collection
 
@@ -298,7 +298,7 @@ ml/models/<collector_id>/<metric_group>/<version>/
   └── meta.json           # Training timestamp, dataset stats, epoch count, val_loss
 ```
 
-On completion, the subprocess updates `ml_model_state` in PostgreSQL and writes `NOTIFY ml_state_channel` — the API service picks this up and pushes the state change to all open WebSocket sessions in the SvelteKit frontend.
+On completion, the subprocess updates `ml_model_state` in PostgreSQL and writes `NOTIFY ml_state_channel` — the API service picks this up and pushes the state change to all open WebSocket sessions in the TanStack frontend (ADR 0013).
 
 ### 5.4 Model Versioning
 
@@ -396,14 +396,14 @@ def fused_alert(
 
 The `confidence` field maps to the alert routing thresholds already defined in the v2 architecture:
 - confidence > 0.8 → auto-alert via all configured channels (written to PostgreSQL `alerts` table → `backend/api/` dispatches webhook/SMTP)
-- confidence 0.6–0.8 → anomaly visible in SvelteKit dashboard only
+- confidence 0.6–0.8 → anomaly visible in the dashboard only
 - confidence < 0.6 → raw symptom, no notification
 
 This confidence-gating logic lives entirely in `backend/analyse/`. The `backend/api/` (Go/Gin) service reads the `anomalies` and `alerts` tables and dispatches notifications — it does not implement scoring logic.
 
 ### 7.2 RCA Enhancement
 
-The LSTM-AE reconstruction error is **per-dimension** (per metric within the group). The `dim_errors` array from inference is written to the PostgreSQL `anomalies.payload_json` column and surfaced in the RCA panel by the SvelteKit frontend via `GET /api/v1/rca`:
+The LSTM-AE reconstruction error is **per-dimension** (per metric within the group). The `dim_errors` array from inference is written to the PostgreSQL `anomalies.payload_json` column and surfaced in the RCA panel by the TanStack frontend (ADR 0013) via `GET /api/v1/rca`:
 
 ```json
 {
@@ -435,7 +435,7 @@ analyselaptop_ml_anomaly_score{collector_id="homelab-pi4", metric_group="network
 analyselaptop_ml_model_state{collector_id="homelab-pi4", metric_group="network_latency", state="ACTIVE"} 1
 ```
 
-This allows the SvelteKit frontend to plot anomaly score time-series directly from VictoriaMetrics (same as any other metric), using the existing `GET /api/v1/collectors/:id/metrics` endpoint — no new API endpoint needed for charts.
+This allows the frontend to plot anomaly score time-series directly from VictoriaMetrics (same as any other metric), using the existing `GET /api/v1/collectors/:id/metrics` endpoint — no new API endpoint needed for charts.
 
 ---
 
@@ -475,9 +475,9 @@ GET  /api/v1/ml/model/:id/meta           — training stats + validation loss cu
 
 All endpoints read from PostgreSQL via pgx. The `retrain` and `rollback` endpoints write a command row to a `ml_commands` table; `backend/analyse/` polls this table each cycle and acts on pending commands. This avoids any synchronous RPC from the API service into the analysis service (consistent with ARCHITECTURE-V2.md Rule 3: *API reads storage only*).
 
-### 8.3 SvelteKit ML Dashboard View
+### 8.3 ML Dashboard View
 
-New route: `/ml` in the SvelteKit `frontend/`.
+New route: `/ml` in `frontend/` (TanStack Router, ADR 0013).
 
 **Fleet ML status table** (polling `GET /api/v1/ml/state` + WebSocket live updates via `ml_state_channel` NOTIFY):
 
@@ -545,7 +545,7 @@ Khoury et al. (2024) evaluated contamination rates from 1% to 20% across DL mode
 
 3. **Validation loss sanity check:** If `val_loss / train_loss > 1.5` (overfit) or `val_loss < 0.5 × train_loss` (contamination) → training rejected; learning phase extended by 3 days; event written to PostgreSQL.
 
-4. **Operator review gate (optional):** Config flag `require_operator_approval_before_activation` (default: `false`; recommended `true` for OT environments) → model enters `TRAINING_COMPLETE` state, visible in SvelteKit `/ml` view; operator calls `POST /api/v1/ml/activate` to promote it to `ACTIVE`.
+4. **Operator review gate (optional):** Config flag `require_operator_approval_before_activation` (default: `false`; recommended `true` for OT environments) → model enters `TRAINING_COMPLETE` state, visible in TanStack SPA `/ml` view; operator calls `POST /api/v1/ml/activate` to promote it to `ACTIVE`.
 
 ---
 

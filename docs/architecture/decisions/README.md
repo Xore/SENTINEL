@@ -1,12 +1,12 @@
 # Architecture Decision Records
 
 ADRs are immutable after acceptance. Supersede a decision with a new ADR rather
-than rewriting its outcome. Implementation must follow accepted ADRs unless the
-coordination ledger records a blocking conflict.
+than rewriting its outcome. Implementation must follow accepted ADRs unless an open
+`design-question` issue records a blocking conflict.
 
 | ADR | Decision | Status |
 |---|---|---|
-| [0001](0001-canonical-service-layout.md) | Canonical service and source layout | Accepted |
+| [0001](0001-canonical-service-layout.md) | Canonical service and source layout | Accepted (frontend framework superseded by 0013) |
 | [0002](0002-telemetry-ingest-and-naming.md) | Telemetry path and metric naming | Accepted |
 | [0003](0003-federation-event-replication.md) | Federation transport and event replication | Accepted |
 | [0004](0004-federated-learning-privacy.md) | Federated-learning privacy boundary | Accepted |
@@ -18,3 +18,4 @@ coordination ledger records a blocking conflict.
 | [0010](0010-database-migrations.md) | Database migration policy | Accepted |
 | [0011](0011-direct-probe-backend-routing.md) | Direct probe-to-backend routing | Accepted |
 | [0012](0012-collector-reference-hardware.md) | Collector reference hardware baseline (Pi 5 minimum) | Accepted |
+| [0013](0013-tanstack-dashboard.md) | TanStack (Router, Query, Table) static SPA for the dashboards | Accepted |

@@ -38,7 +38,7 @@ frontend, with multi-site federation, HA, and federated ML.
 │  hub/analyse  (Python)  — CUSUM/EWMA/PCA, RCA DAG, MDP, ML         │
 │  hub/api      (Go)      — REST + WebSocket, JWT/RBAC                 │
 │  VictoriaMetrics (metrics)   PostgreSQL (events, RCA, PKI, audit)   │
-│  frontend/ (SvelteKit static SPA) via Nginx                         │
+│  frontend/ (TanStack static SPA) via Nginx                         │
 └──────────────────────────────────────────────────────────────────────┘
            │ federation agent (mTLS, selective forward)
            ▼

@@ -3,7 +3,7 @@
 > **Date:** 2026-07-25
 > **Updated:** 2026-07-25 — Added Wi-Fi analysis Docker Compose configuration (§5.4).
 > **Status:** Proposed
-> **Scope:** Full v2 stack — backend hub (ingest / analyse / api / nginx / federation-agent), storage (VictoriaMetrics + PostgreSQL), frontend (SvelteKit static), and collector fleet (50+ nodes, each running the Python collector as a Docker container).
+> **Scope:** Full v2 stack — backend hub (ingest / analyse / api / nginx / federation-agent), storage (VictoriaMetrics + PostgreSQL), frontend (TanStack SPA static), and collector fleet (50+ nodes, each running the Python collector as a Docker container).
 > **Collector v2 design:** See [`../collector/COLLECTOR-V2-REFACTOR.md`](../collector/COLLECTOR-V2-REFACTOR.md) for the full Python collector feature set and `requirements.txt`.
 
 ---
