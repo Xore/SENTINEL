@@ -140,6 +140,55 @@ Identifier rules (`target_id`, interface, process, unit and path bounds) live
 in one module, `collector/validation.py`, used by both configuration loading
 and check construction (#49).
 
+## Phase 4 spool families
+
+The durable export spool (#32) keeps OTLP exports the hub did not accept and
+replays them. A failed live export is committed to a local SQLite WAL queue
+under `<data_dir>/spool/` before the exporter reports success to the SDK;
+one replay task per collector drains it oldest-first. Delivery is
+at-least-once (#51): a crash between a successful send and its
+acknowledgement replays that request once, and the receiver treats the
+repeated identical points as duplicates.
+
+| Metric | Type | Unit | Extra labels | Cardinality |
+|---|---|---|---|---:|
+| `sentinel_collector_spool_records` | gauge | `1` | none | 1/collector |
+| `sentinel_collector_spool_bytes` | gauge | `By` | none | 1/collector |
+| `sentinel_collector_spool_oldest_age_seconds` | gauge | seconds | none | 1/collector |
+| `sentinel_collector_spool_quarantined_records` | gauge | `1` | none | 1/collector |
+| `sentinel_collector_spool_enqueued_total` | counter | `1` | none | 1/collector |
+| `sentinel_collector_spool_replayed_total` | counter | `1` | none | 1/collector |
+| `sentinel_collector_spool_replay_failures_total` | counter | `1` | `reason` enum | <= 3/collector |
+| `sentinel_collector_spool_dropped_total` | counter | `1` | `reason` enum | <= 5/collector |
+
+`reason` values are fixed enums, never error text:
+
+- `export_failures_total`: `spooled` (the batch is safe on disk), `dropped`
+  (it could not be stored and is lost).
+- `spool_replay_failures_total`: `unavailable` (the hub or the path to it
+  refused: unavailable, timeout, throttling, auth, endpoint), `rejected`
+  (the hub rejected the payload as invalid), `error` (any other failure).
+- `spool_dropped_total`: `expired` (older than `max_age_s`), `evicted`
+  (pushed out by the size caps, oldest first), `quarantined` (rejected,
+  corrupt, or out of attempts), `oversize` (larger than the whole spool),
+  `store_error` (the disk write failed).
+
+Bounds and policy (`spool:` section, `SPOOL__*` env vars):
+
+- `max_age_s` (default and ceiling 24 h) and `max_bytes` (default and
+  ceiling 200 MB) bound the backlog; `max_records` defaults to 100,000.
+- Only `unavailable` failures leave a record untouched, so an outage of any
+  length up to `max_age_s` loses nothing. `error` failures count an attempt
+  and quarantine the record after `max_attempts` (default 10); `rejected`
+  quarantines it at once. Quarantine never blocks the records behind it.
+- Retry backoff starts at `backend.retry_backoff_s`, doubles to
+  `max_backoff_s` (default 300 s), and is jittered to 50-100 % so a fleet
+  does not reconnect in lockstep. It resets after a successful send.
+- If the spool cannot be opened, the collector logs `spool.unavailable` and
+  exports live only; `enabled: false` does the same deliberately.
+- Logs name event IDs, counts and gRPC status-code names only, never payload
+  bytes or server error text.
+
 ## Site API query catalogue
 
 The bounded range-query API accepts the exact canonical names above. For every

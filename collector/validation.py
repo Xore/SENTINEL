@@ -18,7 +18,7 @@ import re
 # ADR 0009 — site_id/collector_id/target_id are lower-case RFC 1123 DNS labels
 # (1-63 chars). Every database key, API authorization query, metric validation
 # path, and federation envelope relies on this same identity rule.
-_DNS_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+DNS_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
 # Linux caps an interface name at `IFNAMSIZ - 1` and forbids whitespace and
 # '/'. `interface` is an allowed `METRICS.md` label, so it must be bounded.
@@ -41,7 +41,7 @@ _SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.@\\-]*$")
 def validate_dns_label(value: str, field_name: str = "target_id") -> str:
     """ADR 0009 identifier: the only kind of value allowed as an identity or
     `target_id` metric label."""
-    if not isinstance(value, str) or not _DNS_LABEL_RE.match(value):
+    if not isinstance(value, str) or not DNS_LABEL_RE.match(value):
         raise ValueError(
             f"{field_name} must be a lowercase RFC 1123 DNS label 1-63 characters "
             f"long, matching [a-z0-9]([a-z0-9-]*[a-z0-9])? (ADR 0009): got {value!r}"

@@ -473,6 +473,42 @@ class HostConfig(BaseModel):
 
 
 # --------------------------------------------------------------------------- #
+# Durable export spool (Phase 4, issue #32) — docs/contracts/METRICS.md
+# "Phase 4 spool families". The two upper bounds are the architecture's
+# retention envelope: at most 24 hours of buffered telemetry and at most
+# 200 MB on disk. Operators may configure less, never more.
+# --------------------------------------------------------------------------- #
+SPOOL_MAX_AGE_S = 24 * 60 * 60
+SPOOL_MAX_BYTES = 200 * 1024 * 1024
+
+
+class SpoolConfig(BaseModel):
+    """Failed OTLP exports are written here and replayed oldest-first.
+
+    `path` defaults to `<data_dir>/spool/metrics.sqlite3`. Retry pacing reuses
+    `backend.retry_backoff_s` as the initial delay.
+    """
+
+    enabled: bool = True
+    path: str | None = None
+    max_bytes: int = Field(default=SPOOL_MAX_BYTES, gt=0, le=SPOOL_MAX_BYTES)
+    max_records: int = Field(default=100_000, gt=0)
+    max_age_s: int = Field(default=SPOOL_MAX_AGE_S, gt=0, le=SPOOL_MAX_AGE_S)
+    batch_size: int = Field(default=50, gt=0, le=1000)
+    poll_interval_s: float = Field(default=5.0, gt=0)
+    max_backoff_s: float = Field(default=300.0, gt=0)
+    max_attempts: int = Field(default=10, gt=0)
+    send_timeout_s: float = Field(default=10.0, gt=0)
+
+    @field_validator("poll_interval_s", "max_backoff_s", "send_timeout_s")
+    @classmethod
+    def _validate_finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("must be a finite number")
+        return value
+
+
+# --------------------------------------------------------------------------- #
 # YAML settings source
 # --------------------------------------------------------------------------- #
 class _YamlSettingsSource(PydanticBaseSettingsSource):
@@ -520,6 +556,7 @@ class CollectorSettings(BaseSettings):
     dns: DnsConfig = DnsConfig()
     latency: LatencyConfig = LatencyConfig()
     host: HostConfig = HostConfig()
+    spool: SpoolConfig = SpoolConfig()
     log_level: str = "INFO"
     data_dir: str = "/var/lib/analyselaptop/data"
     # Shared semaphore size capping total concurrent check network operations
@@ -541,6 +578,10 @@ class CollectorSettings(BaseSettings):
         env_nested_delimiter="__",
         extra="ignore",
     )
+
+    def spool_path(self) -> str:
+        """Where the durable export spool lives on disk."""
+        return self.spool.path or os.path.join(self.data_dir, "spool", "metrics.sqlite3")
 
     @field_validator("collector_id", "site_id")
     @classmethod

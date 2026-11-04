@@ -29,7 +29,13 @@ from collector.config import CollectorSettings, ConfigError, install_sighup_relo
 from collector.health.loop_watchdog import loop_latency_watchdog
 from collector.pki.enroll import ensure_enrolled
 from collector.scheduler import run_scheduler
-from collector.transport.otlp import build_meter_provider, get_meter, shutdown_meter_provider
+from collector.transport.otlp import (
+    build_meter_provider,
+    build_replay_sender,
+    get_meter,
+    shutdown_meter_provider,
+)
+from collector.transport.spool import MetricSpool, Replayer, ReplayPolicy, open_spool_queue
 from collector.utils import thread_pool
 
 HEARTBEAT_INTERVAL_S = 30.0
@@ -237,6 +243,45 @@ def _install_uvloop() -> None:
         pass
 
 
+async def _open_spool(
+    settings: CollectorSettings, log: structlog.BoundLogger
+) -> MetricSpool | None:
+    """Open the durable export spool, or `None` if it is disabled or cannot be
+    opened. A broken spool degrades to live-only export; it never stops the
+    collector, since that would lose live data too."""
+    if not settings.spool.enabled:
+        log.warning("spool.disabled")
+        return None
+    path = settings.spool_path()
+    try:
+        queue = await asyncio.to_thread(
+            open_spool_queue,
+            path,
+            max_bytes=settings.spool.max_bytes,
+            max_records=settings.spool.max_records,
+        )
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        log.error("spool.unavailable", path=path, error_type=type(exc).__name__)
+        return None
+    log.info("spool.opened", path=path, records=queue.count())
+    return MetricSpool(
+        queue,
+        site_id=settings.site_id,
+        collector_id=settings.collector_id,
+        max_age_s=settings.spool.max_age_s,
+    )
+
+
+def _replay_policy(settings: CollectorSettings) -> ReplayPolicy:
+    return ReplayPolicy(
+        batch_size=settings.spool.batch_size,
+        poll_interval_s=settings.spool.poll_interval_s,
+        initial_backoff_s=settings.backend.retry_backoff_s,
+        max_backoff_s=settings.spool.max_backoff_s,
+        max_attempts=settings.spool.max_attempts,
+    )
+
+
 async def main(*, stop_event: asyncio.Event | None = None) -> None:
     try:
         settings = load_settings()
@@ -252,8 +297,15 @@ async def main(*, stop_event: asyncio.Event | None = None) -> None:
     log.info("pki.enroll.starting")
     await ensure_enrolled(settings)
 
-    provider = build_meter_provider(settings)
+    spool = await _open_spool(settings, log)
+    provider = build_meter_provider(settings, spool=spool)
     meter = get_meter(provider)
+    replayer: Replayer | None = None
+    sender = None
+    if spool is not None:
+        spool.register_metrics(meter)
+        sender = build_replay_sender(settings)
+        replayer = Replayer(spool, sender, _replay_policy(settings))
 
     thread_pool.configure(settings.cpu_pool_workers)
 
@@ -271,9 +323,18 @@ async def main(*, stop_event: asyncio.Event | None = None) -> None:
                 run_scheduler(checks, stop_event=stop_event, meter=meter), name="scheduler"
             )
             tg.create_task(loop_latency_watchdog(stop_event=stop_event), name="loop_watchdog")
+            if replayer is not None:
+                tg.create_task(replayer.run(stop_event=stop_event), name="spool_replay")
     finally:
         await _close_checks(checks, log)
+        # The provider's final flush may still spool, so the spool closes last.
         shutdown_meter_provider(provider)
+        if replayer is not None:
+            await asyncio.to_thread(replayer.close)
+        if sender is not None:
+            sender.close()
+        if spool is not None:
+            await asyncio.to_thread(spool.queue.close)
         thread_pool.shutdown()
         log.info("collector.shutdown")
 

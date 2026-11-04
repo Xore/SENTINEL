@@ -80,3 +80,45 @@ def test_missing_enrollment_raises_mtls_error(tmp_path):
     )
     with pytest.raises(MtlsCredentialError):
         build_meter_provider(settings)
+
+
+def _exporter_of(provider):
+    # pylint: disable=protected-access
+    [reader] = provider._metric_readers
+    return reader._exporter
+
+
+def test_without_a_spool_the_exporter_is_plain_otlp(otlp_settings):
+    from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
+
+    provider = build_meter_provider(otlp_settings)
+    try:
+        assert isinstance(_exporter_of(provider), OTLPMetricExporter)
+    finally:
+        shutdown_meter_provider(provider)
+
+
+def test_with_a_spool_failed_exports_are_spooled(otlp_settings, tmp_path):
+    """#32: the provider's exporter is wrapped, so a failed export is stored."""
+    from collector.store.sqlite_queue import SqliteQueue
+    from collector.transport.spool import MetricSpool, SpoolingMetricExporter
+
+    spool = MetricSpool(
+        SqliteQueue(str(tmp_path / "spool.sqlite3")),
+        site_id="site-a",
+        collector_id="node-1",
+        max_age_s=60,
+    )
+    provider = build_meter_provider(otlp_settings, spool=spool)
+    try:
+        assert isinstance(_exporter_of(provider), SpoolingMetricExporter)
+    finally:
+        shutdown_meter_provider(provider)
+        spool.queue.close()
+
+
+def test_replay_sender_targets_the_backend(otlp_settings):
+    from collector.transport.otlp import build_replay_sender
+
+    sender = build_replay_sender(otlp_settings)
+    sender.close()

@@ -39,7 +39,10 @@ class TestValidators:
     def test_checks_share_the_config_rule(self):
         # The duplicated module-private validators removed by #49 must not
         # come back; every host module now uses collector.validation.
-        from collector.checks import host_process, host_service  # pylint: disable=import-outside-toplevel
+        from collector.checks import (  # pylint: disable=import-outside-toplevel
+            host_process,
+            host_service,
+        )
 
         assert not hasattr(host_process, "_TARGET_ID_RE")
         assert not hasattr(host_service, "_TARGET_ID_RE")

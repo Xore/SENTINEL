@@ -8,26 +8,21 @@ Serialization (`to_bytes`/`from_bytes`) is deterministic sorted-key JSON with
 base64-encoded payload bytes, and `from_bytes` rejects any version other than
 the one this module implements.
 
-Standalone in this claim: no queue, transport, or registration wiring. The
-SQLite cold queue that stores these envelopes is `collector.store.sqlite_queue`;
-LMDB hot-tier and transport integration are later, separately reviewed claims.
+Stored by `collector.store.sqlite_queue`; produced and replayed by
+`collector.transport.spool`.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import json
-import re
 import uuid
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-ENVELOPE_VERSION = 1
+from collector.validation import DNS_LABEL_RE as _DNS_LABEL_RE
 
-# Mirrors collector.config's ADR 0009 DNS-label rule (lowercase RFC 1123
-# label, <=63 chars). Duplicated here rather than imported: config.py is
-# frozen/out of scope for this claim.
-_DNS_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+ENVELOPE_VERSION = 1
 
 
 class EnvelopeError(ValueError):

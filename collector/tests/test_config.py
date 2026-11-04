@@ -406,3 +406,46 @@ class TestSighup:
 
 def test_settings_is_basesettings():
     assert issubclass(CollectorSettings, __import__("pydantic_settings").BaseSettings)
+
+
+class TestSpoolConfig:
+    """#32: the durable export spool's bounds."""
+
+    def test_defaults_match_the_contract(self):
+        from collector.config import SPOOL_MAX_AGE_S, SPOOL_MAX_BYTES
+
+        s = load_settings(collector_id="c1")
+        assert s.spool.enabled is True
+        assert s.spool.max_age_s == SPOOL_MAX_AGE_S == 86_400
+        assert s.spool.max_bytes == SPOOL_MAX_BYTES == 200 * 1024 * 1024
+
+    def test_default_path_is_under_data_dir(self, tmp_path):
+        s = load_settings(collector_id="c1", data_dir=str(tmp_path))
+        assert s.spool_path() == str(tmp_path / "spool" / "metrics.sqlite3")
+
+    def test_explicit_path_wins(self, tmp_path):
+        path = str(tmp_path / "elsewhere.sqlite3")
+        s = load_settings(collector_id="c1", spool={"path": path})
+        assert s.spool_path() == path
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"max_age_s": 86_401},
+            {"max_bytes": 200 * 1024 * 1024 + 1},
+            {"max_bytes": 0},
+            {"batch_size": 0},
+            {"max_attempts": 0},
+        ],
+    )
+    def test_out_of_bounds_values_are_rejected(self, override):
+        with pytest.raises(ConfigError):
+            load_settings(collector_id="c1", spool=override)
+
+    def test_env_vars_configure_the_spool(self, monkeypatch):
+        monkeypatch.setenv("COLLECTOR_ID", "c1")
+        monkeypatch.setenv("SPOOL__ENABLED", "false")
+        monkeypatch.setenv("SPOOL__MAX_AGE_S", "3600")
+        s = load_settings()
+        assert s.spool.enabled is False
+        assert s.spool.max_age_s == 3600

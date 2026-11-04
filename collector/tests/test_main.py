@@ -24,6 +24,12 @@ from collector.checks.net_tcp import TcpCheck
 from collector.config import load_settings
 
 
+@pytest.fixture(autouse=True)
+def _spool_in_tmp(monkeypatch, tmp_path):
+    """main() opens the durable spool under DATA_DIR; keep it in tmp_path."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+
+
 async def test_missing_collector_id_exits_with_code_1():
     with pytest.raises(SystemExit) as exc_info:
         await main()
@@ -61,6 +67,16 @@ class _FakeMeter:
         self.counters: dict[str, _FakeCounter] = {}
         self.histograms: dict[str, _FakeHistogram] = {}
         self.gauges: dict[str, _FakeGauge] = {}
+        self.observables: dict[str, list] = {}
+
+    # The spool (issue #32) registers observable instruments.
+    # pylint: disable-next=unused-argument
+    def create_observable_gauge(self, name, callbacks=None, description=None, unit=None):
+        self.observables[name] = list(callbacks or [])
+
+    # pylint: disable-next=unused-argument
+    def create_observable_counter(self, name, callbacks=None, description=None, unit=None):
+        self.observables[name] = list(callbacks or [])
 
     # Host checks (issue #31) create synchronous gauges at construction.
     def create_gauge(self, name, description=None, unit=None):  # pylint: disable=unused-argument
@@ -103,7 +119,9 @@ async def test_wires_up_and_emits_heartbeat(monkeypatch, enrolled_pki_dir, capsy
     # runs the scheduler, and shuts down — not OTLP wire behaviour.
     fake_provider = _FakeMeterProvider()
     shutdown_calls = []
-    monkeypatch.setattr(main_module, "build_meter_provider", lambda settings: fake_provider)
+    monkeypatch.setattr(
+        main_module, "build_meter_provider", lambda settings, **kwargs: fake_provider
+    )
     monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
     monkeypatch.setattr(main_module, "shutdown_meter_provider", shutdown_calls.append)
 
@@ -118,6 +136,8 @@ async def test_wires_up_and_emits_heartbeat(monkeypatch, enrolled_pki_dir, capsy
     assert "collector.heartbeat" in out
     assert "collector.shutdown" in out
     assert shutdown_calls == [fake_provider]
+    assert "spool.opened" in out
+    assert "sentinel_collector_spool_records" in fake_provider.meter.observables
     # Canonical name (docs/contracts/METRICS.md) and the temporary Phase 1
     # compatibility alias must both increment on every heartbeat cycle.
     assert fake_provider.meter.counters["sentinel_collector_heartbeat_total"].value >= 1
@@ -143,7 +163,9 @@ async def test_broken_check_is_contained_and_shutdown_still_runs(
 
     fake_provider = _FakeMeterProvider()
     shutdown_calls = []
-    monkeypatch.setattr(main_module, "build_meter_provider", lambda settings: fake_provider)
+    monkeypatch.setattr(
+        main_module, "build_meter_provider", lambda settings, **kwargs: fake_provider
+    )
     monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
     monkeypatch.setattr(main_module, "shutdown_meter_provider", shutdown_calls.append)
 
@@ -207,7 +229,9 @@ async def test_main_closes_heartbeat_check_on_shutdown(monkeypatch, enrolled_pki
     monkeypatch.setattr(main_module, "HEARTBEAT_INTERVAL_S", 0.01)
 
     fake_provider = _FakeMeterProvider()
-    monkeypatch.setattr(main_module, "build_meter_provider", lambda settings: fake_provider)
+    monkeypatch.setattr(
+        main_module, "build_meter_provider", lambda settings, **kwargs: fake_provider
+    )
     monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
     monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
 
@@ -429,3 +453,64 @@ class TestBuildHostChecks:
             settings, meter=meter, semaphore=None
         )
         assert not meter.gauges
+
+
+async def test_main_spools_under_data_dir_and_degrades_when_unavailable(
+    monkeypatch, enrolled_pki_dir, tmp_path, capsys
+):
+    """#32: the spool lives under DATA_DIR; when it cannot be opened the
+    collector logs it and runs live-only instead of failing."""
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    monkeypatch.setenv("BACKEND__URL", "https://localhost:4317")
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    monkeypatch.setenv("SPOOL__PATH", str(blocker / "spool.sqlite3"))
+    monkeypatch.setattr(main_module, "HEARTBEAT_INTERVAL_S", 0.01)
+
+    seen_spool = []
+    fake_provider = _FakeMeterProvider()
+
+    def _build(settings, *, spool=None):  # pylint: disable=unused-argument
+        seen_spool.append(spool)
+        return fake_provider
+
+    monkeypatch.setattr(main_module, "build_meter_provider", _build)
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.03, stop_event.set)
+    await main(stop_event=stop_event)
+
+    out = capsys.readouterr().out
+    assert seen_spool == [None]
+    assert "spool.unavailable" in out
+    assert "collector.shutdown" in out
+    assert not fake_provider.meter.observables
+
+
+async def test_main_with_spool_disabled_builds_no_spool(monkeypatch, enrolled_pki_dir, capsys):
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    monkeypatch.setenv("BACKEND__URL", "https://localhost:4317")
+    monkeypatch.setenv("SPOOL__ENABLED", "false")
+    monkeypatch.setattr(main_module, "HEARTBEAT_INTERVAL_S", 0.01)
+
+    seen_spool = []
+    fake_provider = _FakeMeterProvider()
+
+    def _build(settings, *, spool=None):  # pylint: disable=unused-argument
+        seen_spool.append(spool)
+        return fake_provider
+
+    monkeypatch.setattr(main_module, "build_meter_provider", _build)
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.03, stop_event.set)
+    await main(stop_event=stop_event)
+
+    assert seen_spool == [None]
+    assert "spool.disabled" in capsys.readouterr().out

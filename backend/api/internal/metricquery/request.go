@@ -61,6 +61,14 @@ var metricCatalog = map[string]struct{}{
 	"sentinel_collector_host_network_transmit_bytes_per_second": {},
 	"sentinel_collector_host_process_running":                   {},
 	"sentinel_collector_host_service_active":                    {},
+	"sentinel_collector_spool_records":                          {},
+	"sentinel_collector_spool_bytes":                            {},
+	"sentinel_collector_spool_oldest_age_seconds":               {},
+	"sentinel_collector_spool_quarantined_records":              {},
+	"sentinel_collector_spool_enqueued_total":                   {},
+	"sentinel_collector_spool_replayed_total":                   {},
+	"sentinel_collector_spool_replay_failures_total":            {},
+	"sentinel_collector_spool_dropped_total":                    {},
 }
 
 // Parse validates an API query without accepting arbitrary MetricsQL text.

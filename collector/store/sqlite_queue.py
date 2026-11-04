@@ -26,8 +26,10 @@ Four properties this module owes the rest of the collector:
 (duplicate idempotency) rather than an error. Rows are ordered by
 `(created_at, event_id)` for deterministic oldest-first retry/eviction.
 
-Standalone in this claim: no LMDB hot tier, configuration, or transport
-integration — those are later, separately reviewed claims.
+Delivery is at-least-once (issue #51): `peek` does not claim rows, so the
+caller must run a single drainer per queue — `collector.transport.spool`
+does — and the receiver must tolerate a duplicate after a crash between send
+and `acknowledge`.
 """
 from __future__ import annotations
 
@@ -72,7 +74,7 @@ def _sortable(value: datetime) -> str:
     return value.astimezone(UTC).isoformat(timespec="microseconds")
 
 
-class SqliteQueue:
+class SqliteQueue:  # pylint: disable=too-many-instance-attributes
     """A durable, disk-backed FIFO queue of `Envelope` instances."""
 
     def __init__(
@@ -96,6 +98,10 @@ class SqliteQueue:
         _validate_positive_int(busy_timeout_ms, "busy_timeout_ms")
 
         self._lock = threading.Lock()
+        # Process-lifetime totals for telemetry (counters reset on restart,
+        # which is the normal Prometheus counter contract).
+        self._evicted_total = 0
+        self._quarantined_total = 0
         # `isolation_level=None` disables sqlite3's implicit transaction
         # handling so this module can open each transaction itself with
         # `BEGIN IMMEDIATE` — an implicit transaction would only begin at the
@@ -207,6 +213,8 @@ class SqliteQueue:
                 "ORDER BY created_at ASC, event_id ASC LIMIT 1)",
                 (exclude_event_id,),
             )
+        if cur.rowcount > 0:
+            self._evicted_total += 1
         return cur.rowcount > 0
 
     def _make_room(
@@ -248,6 +256,7 @@ class SqliteQueue:
                 len(raw_blob),
             ),
         )
+        self._quarantined_total += 1
         self._trim_quarantine()
 
     def _trim_quarantine(self) -> None:
@@ -408,6 +417,39 @@ class SqliteQueue:
                 (blob, size, event_id),
             )
             return updated
+
+    def quarantine(self, event_id: str, reason: str) -> bool:
+        """Move a queued record to quarantine — for a record the receiver
+        has rejected as unusable, so it cannot block replay forever. Returns
+        whether a record was moved (False if `event_id` isn't queued).
+
+        `reason` is stored for operators; keep it a bounded code, not raw
+        response text.
+        """
+        with self._lock, self._write_transaction():
+            row = self._conn.execute(
+                "SELECT envelope_blob FROM queue WHERE event_id = ?", (event_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            self._quarantine(event_id, row[0], reason)
+            return True
+
+    def oldest_created_at(self) -> datetime | None:
+        """`created_at` of the oldest queued record, or `None` when empty."""
+        with self._lock:
+            row = self._conn.execute("SELECT MIN(created_at) FROM queue").fetchone()
+        return datetime.fromisoformat(row[0]) if row and row[0] is not None else None
+
+    def evicted_total(self) -> int:
+        """Records evicted by the caps since this instance was opened."""
+        with self._lock:
+            return self._evicted_total
+
+    def quarantined_total(self) -> int:
+        """Records quarantined since this instance was opened."""
+        with self._lock:
+            return self._quarantined_total
 
     def acknowledge(self, event_id: str) -> None:
         """Remove `event_id` — safe to call once delivery has succeeded.

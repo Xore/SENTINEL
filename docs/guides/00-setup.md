@@ -88,9 +88,21 @@ bcast_mcast:
   top_n: 10
   interval_s: 300
 
+# Durable export spool: exports the hub could not accept are kept on disk
+# (<data_dir>/spool/ by default) and replayed when it is reachable again.
+# 24 h and 200 MB are both the defaults and the ceilings.
+spool:
+  enabled: true
+  max_age_s: 86400
+  max_bytes: 209715200
+
 log_level: INFO
 data_dir: /var/lib/analyselaptop/data
 ```
+
+The spool is described in [`docs/contracts/METRICS.md`](../contracts/METRICS.md)
+under "Phase 4 spool families". Watch `sentinel_collector_spool_oldest_age_seconds`:
+a value that keeps rising means the hub is not accepting data from this collector.
 
 ### 3. Grant capabilities
 
