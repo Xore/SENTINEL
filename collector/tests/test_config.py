@@ -8,6 +8,8 @@ import pytest
 
 from collector.config import (
     CONFIG_ENV_VAR,
+    SPOOL_MAX_AGE_S,
+    SPOOL_MAX_BYTES,
     CollectorSettings,
     ConfigError,
     install_sighup_reload,
@@ -412,8 +414,6 @@ class TestSpoolConfig:
     """#32: the durable export spool's bounds."""
 
     def test_defaults_match_the_contract(self):
-        from collector.config import SPOOL_MAX_AGE_S, SPOOL_MAX_BYTES
-
         s = load_settings(collector_id="c1")
         assert s.spool.enabled is True
         assert s.spool.max_age_s == SPOOL_MAX_AGE_S == 86_400

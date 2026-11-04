@@ -1,0 +1,16 @@
+# Low-frequency fixed poll for signed collector releases (initially every
+# 24 hours, per COLLECTOR-UPDATE-MANIFEST-V1). The randomized delay spreads
+# a fleet's polls so a release does not hit the hub from every node at once.
+
+[Unit]
+Description=Daily SENTINEL collector update check
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=24h
+RandomizedDelaySec=1h
+Persistent=true
+Unit=analyselaptop-updater.service
+
+[Install]
+WantedBy=timers.target

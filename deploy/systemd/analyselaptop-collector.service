@@ -1,0 +1,62 @@
+# SENTINEL field collector (ADR 0006). Runs the release that the root-owned
+# updater selected through the versioned symlink; the collector itself can
+# never change what this unit executes.
+#
+# Layout (see collector/updater/installer.py):
+#   /opt/analyselaptop/current -> releases/<version>
+#   /opt/analyselaptop/releases/<version>/analyselaptop-collector
+
+[Unit]
+Description=SENTINEL collector
+Documentation=https://github.com/Xore/SENTINEL/blob/main/docs/architecture/decisions/0006-signed-collector-updates.md
+Wants=network-online.target
+After=network-online.target
+# Keep restarting: a crash loop after an update shows up as a rising
+# NRestarts, which the updater's health check watches before rolling back.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=analyselaptop
+Group=analyselaptop
+ExecStart=/opt/analyselaptop/current/analyselaptop-collector
+Restart=on-failure
+RestartSec=10
+# A PyInstaller build self-extracts on a cold start; slow on a Pi.
+TimeoutStartSec=30
+StandardOutput=journal
+StandardError=journal
+
+# Configuration and state. The spool and PKI live under StateDirectory.
+Environment=DATA_DIR=/var/lib/analyselaptop/data
+Environment=BACKEND__PKI_DIR=/var/lib/analyselaptop/pki
+StateDirectory=analyselaptop
+StateDirectoryMode=0750
+ConfigurationDirectory=analyselaptop
+
+# ICMP probes need raw sockets; nothing else is granted.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=true
+
+# The collector must not be able to touch its own release tree.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
