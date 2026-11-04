@@ -2,7 +2,7 @@
 
 > **Status:** Open research / implementation guide  
 > **Scope:** `collector/` → `monitor/` export pipeline on intermittent Wi-Fi  
-> **Related:** `docs/gap-analysis/research-guide-for-gap-topics.md` §8, `ROADMAP.md` §Open Research Questions
+> **Related:** `the removed gap-analysis notes (git history)` §8, `the phase epics (#165)` §Open Research Questions
 
 ---
 

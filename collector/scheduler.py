@@ -10,7 +10,7 @@ The in-flight batch also races against `stop_event` (`_run_batch_or_stop`) so
 a hanging check can't delay a graceful shutdown for the full
 `check_timeout_s`; `asyncio.CancelledError` from true task cancellation (not
 just `stop_event`) still propagates for prompt shutdown. See
-`docs/guides/OPUS-AGENT-GUIDE-V2.md` §5.8 and `docs/contracts/METRICS.md` for
+`epic #165 (coding patterns)` §5.8 and `docs/contracts/METRICS.md` for
 the canonical run/duration telemetry emitted here.
 """
 from __future__ import annotations

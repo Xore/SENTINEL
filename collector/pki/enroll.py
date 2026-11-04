@@ -4,7 +4,7 @@ directory.
 
 This implements the custom CSR-POST protocol chosen over RFC 7030 EST for a
 small, closed collector fleet — see
-``docs/gap-analysis/gap-analysis-collector-vs-standalone.md`` §3 for the
+``the removed gap-analysis notes (git history)`` §3 for the
 rationale. ``pki/renew.py`` (a later phase) reuses the same wire format.
 """
 from __future__ import annotations
@@ -42,7 +42,7 @@ class EnrollmentError(Exception):
 # transient enough to retry — everything else, including any status not
 # explicitly listed here (e.g. 405, 410, 415), is treated as a terminal
 # rejection of the request itself and fails immediately. Per Q-1's decision
-# and Codex review 2 in docs/guides/AGENT-COORDINATION.md: an allowlist of
+# and Codex review 2 in the former coordination ledger (git history): an allowlist of
 # retryable statuses, not a denylist of terminal ones — an unlisted status
 # must fail fast, not silently retry.
 _RETRYABLE_STATUSES = frozenset({408, 425, 429}) | frozenset(range(500, 600))

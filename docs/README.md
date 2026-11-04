@@ -1,60 +1,43 @@
 # SENTINEL Documentation
 
-This page is the front door for current project documentation. Start with the
-architecture, then use the contracts and implementation guide for the area you
-are changing. Completed task records live under [`archive/`](archive/README.md).
+This folder holds the **specifications**: what each part of the system is and
+why. It does not hold a backlog, a plan or work-in-progress notes.
 
-**Open work is tracked in [GitHub Issues](https://github.com/Xore/SENTINEL/issues),
-not in these documents.** Every unstarted phase, research gate, and undecided
-design question has an issue; the documents here describe *what* each thing is
-and *why*, and the coordination ledgers carry the live claims and reviews for
-whatever is being worked on right now. If you are looking for something to pick
-up, start with the issue list.
-
-The full requirement set — all 18 phases, not just the collector — is
-[`architecture/REQUIREMENTS-TRACEABILITY.md`](architecture/REQUIREMENTS-TRACEABILITY.md).
-Every row that is not complete links its issue. The theory notes under
-[`theory/`](theory/) are not background reading only: most end in a checklist of
-concrete items, and the outstanding ones are tracked as issues labelled `theory`.
+**Work is tracked in GitHub Issues as epics with sub-issues.** Start at
+[#165 — SENTINEL v2 delivery roadmap (Phases 0–18)](https://github.com/Xore/SENTINEL/issues/165).
+Each phase epic carries the goal, the ordered steps, the exit gate and the
+current implementation status; each task issue under it carries the scope and
+acceptance evidence. The master epic also holds the non-negotiable rules,
+coding patterns, required test matrix and definition of done.
 
 ## Start here
 
-| Need | Document |
+| Need | Where |
 |---|---|
-| Something to work on | [Open issues](https://github.com/Xore/SENTINEL/issues) |
+| Something to work on | [Epic #165](https://github.com/Xore/SENTINEL/issues/165) and its sub-issues |
 | Target system design | [Extended architecture](architecture/ARCHITECTURE-V2-EXTENDED.md) |
-| What is required, and what is built | [Requirements traceability](architecture/REQUIREMENTS-TRACEABILITY.md) |
-| Implementation order and ownership | [Sonnet implementation guide](guides/SONNET-5-IMPLEMENTATION-GUIDE.md) |
-| Current Codex/Sonnet work | [Agent coordination](guides/AGENT-COORDINATION.md) |
-| Current Codex/Kimi backend work | [Backend coordination](guides/CODEX-KIMI-COORDINATION.md) |
-| API, metrics, events, enrollment, and evidence rules | [Contracts index](contracts/README.md) |
+| Binding decisions | [ADRs](architecture/decisions/README.md) |
+| API, metrics, events, enrollment, evidence rules | [Contracts](contracts/README.md) |
 | Collector design | [Collector v2 refactor](collector/COLLECTOR-V2-REFACTOR.md) |
 | Installation | [Setup guide](guides/00-setup.md) |
-| Testing on Windows, CI, and lab hosts | [Testing and installation](guides/08-testing-and-installation.md) |
+| Testing on Windows, CI and lab hosts | [Testing and installation](guides/08-testing-and-installation.md) |
 
 ## Directory map
 
 | Directory | Contents |
 |---|---|
-| [`architecture/`](architecture/) | Canonical architecture, deployment design, traceability, and accepted ADRs |
-| [`collector/`](collector/) | Collector design, roadmap, and implementation decisions |
+| [`architecture/`](architecture/) | Architecture, deployment design, fleet monitoring and accepted ADRs |
+| [`collector/`](collector/) | Collector design spec |
 | [`contracts/`](contracts/) | Normative external and internal contracts |
-| [`guides/`](guides/) | Active setup, operations, testing, and agent work queues |
-| [`gap-analysis/`](gap-analysis/) | Remaining implementation gaps and validation gates |
-| [`theory/`](theory/) | Research inputs for features that are not fully implemented |
+| [`guides/`](guides/) | Setup, operations, testing and research guides |
+| [`theory/`](theory/) | Research inputs behind features that are not yet built |
 | [`ml/`](ml/) | ML baseline-learning design |
-| [`security/`](security/) | Open security remediation work |
-| [`tasks/`](tasks/) | Open research tasks |
-| [`archive/`](archive/README.md) | Completed or superseded records |
 
-## Authority and lifecycle
+## Authority
 
 1. `architecture/ARCHITECTURE-V2-EXTENDED.md` defines the target system.
 2. Accepted ADRs and `contracts/` define binding implementation decisions.
-3. Active coordination ledgers define current ownership and review state.
-4. Research and gap-analysis documents inform future work but do not override
-   architecture, ADRs, or contracts.
-5. A task document moves to `archive/` only after independent review marks the
-   task `DONE`; unresolved or future work stays active.
-6. GitHub Issues are the backlog. A document states scope once; the issue links
-   it. When the two disagree about *what is still open*, the issue wins.
+3. `theory/` informs future work but does not override the above.
+4. When a document and an open issue disagree about what is still to be built,
+   the issue wins. Spec changes land in the same pull request as the code that
+   needs them; a finished task is closed on GitHub, not archived here.

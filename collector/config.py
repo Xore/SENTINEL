@@ -331,7 +331,7 @@ class LatencyTarget(BaseModel):
 
 class LatencyConfig(BaseModel):
     """RTT/jitter burst probing. Separate from `IcmpConfig` and disabled by
-    default (Q-4's resolution, docs/guides/AGENT-COORDINATION.md) — sharing
+    default (Q-4's resolution, the former coordination ledger (git history)) — sharing
     ICMP's target list would silently multiply packet volume on every
     enabled ICMP target."""
 
@@ -434,7 +434,7 @@ class CollectorSettings(BaseSettings):
         # for plain int fields — Literal validation is an exact-match check,
         # not a coercive type, so e.g. SCAN_LEVEL_MAX=1 arrives as the
         # string "1" and fails Literal[1, 2, 3] outright. Found live on lab
-        # host .33 (see docs/guides/AGENT-COORDINATION.md, S1-02 Codex
+        # host .33 (see the former coordination ledger (git history), S1-02 Codex
         # review 1). Only numeric strings are converted; anything else
         # passes through so the Literal check still rejects it with a
         # clear error.

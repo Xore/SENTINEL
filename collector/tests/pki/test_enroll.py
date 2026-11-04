@@ -118,7 +118,7 @@ def _mint_ca_cert() -> str:
     """A minimal self-signed certificate standing in for the backend's CA
     cert in the enroll response. `ensure_enrolled` only parses (not
     chain-verifies) the CA PEM (Codex review 2 — see
-    docs/guides/AGENT-COORDINATION.md), so a throwaway self-signed cert is
+    the former coordination ledger (git history)), so a throwaway self-signed cert is
     a well-formed enough stand-in.
     """
     key = ec.generate_private_key(ec.SECP256R1())
@@ -270,7 +270,7 @@ class TestEnsureEnrolledFailureModes:
     """S1-02 requirement 3 + Q-1's resolution: reused/invalid token,
     malformed cert/CA data, timeout/network-error, terminal-vs-retryable
     status classification, Retry-After handling, and certificate
-    identity/key mismatch. Q-1 (docs/guides/AGENT-COORDINATION.md) settled
+    identity/key mismatch. Q-1 (the former coordination ledger (git history)) settled
     the two previously-open contract questions: terminal statuses fail
     fast (no identity-echo field is added — the certificate itself is the
     identity authority, verified client-side instead).

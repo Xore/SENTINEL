@@ -87,7 +87,7 @@ async def test_broken_check_does_not_cancel_healthy_sibling(settings):
     """S2-01 sibling isolation: a check that bypasses BaseCheck's never-raise
     contract must not cancel or block other checks scheduled in the same
     cycle. Superseded the old ExceptionGroup-propagation behavior
-    (docs/guides/OPUS-AGENT-GUIDE-V2.md §5.8 predates this fix).
+    (epic #165 (coding patterns) predates this fix).
     """
     broken = _BrokenCheck(settings, meter=None)
     healthy = _CountingCheck(settings, interval_s=0.02)

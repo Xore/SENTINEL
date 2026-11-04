@@ -232,7 +232,7 @@ services:
 
 A slow BGP route leak or a shared ISP degradation may cause RTT elevation at Plant A, Plant B, and the MSP office simultaneously — each as a minor anomaly that each site's ML model classifies as low-confidence. Viewed together, they form a high-confidence **cross-site correlated event**.
 
-Academic basis: This is the core motivation of the Trinocular project (van Adrichem et al., TMA 2025, referenced in ROADMAP.md Phase 9): cross-probe correlated outage detection is significantly more accurate than single-probe detection for WAN-originated events.
+Academic basis: This is the core motivation of the Trinocular project (van Adrichem et al., TMA 2025, referenced in the phase epics (#165) Phase 9): cross-probe correlated outage detection is significantly more accurate than single-probe detection for WAN-originated events.
 
 ### 4.2 Cross-Site Correlator Service
 
@@ -474,7 +474,7 @@ During an active maintenance window: ML training contamination masks the period;
 
 ### 9.1 Tamper-Evident Evidence Bundles
 
-From ROADMAP.md Phase 6 (#47, #48), extended for multi-site:
+From the phase epics (#165) Phase 6 (#47, #48), extended for multi-site:
 
 ```json
 {

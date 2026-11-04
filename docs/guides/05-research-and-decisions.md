@@ -25,7 +25,7 @@ references. Companion to
 
 **Trade-off accepted:** Python startup time is higher than Go. PyInstaller
 `--onefile` cold start on the reference Pi 5 requires validation (research gate R3 in
-[`docs/gap-analysis/research-guide-for-gap-topics.md`](../gap-analysis/research-guide-for-gap-topics.md)).
+`the removed gap-analysis notes (git history)`).
 
 ---
 
@@ -115,7 +115,7 @@ forces it (e.g. `scapy.AsyncSniffer`).
 
 **Open gate:** CPU overhead on the reference Pi 5 at 100 pps must be validated before Phase C11
 is merged. See research gate R1 in
-[`docs/gap-analysis/research-guide-for-gap-topics.md`](../gap-analysis/research-guide-for-gap-topics.md).
+`the removed gap-analysis notes (git history)`.
 
 ---
 

@@ -1,8 +1,8 @@
 # MDP Adaptive Probe Scheduling Theory
 ## Academic Research for `collector/` Phase 4/5 Implementation
 
-> **Status:** Research document — feeds directly into the collector's Phase 4 (MDP adaptive scheduler) and Phase 5 (probe-budget allocation) described in `docs/collector/ROADMAP.md`.
-> **Priority:** High — the finite-state approximation currently sketched in `ROADMAP.md` uses hard-coded thresholds (loss>1%, rtt_p95>2x baseline) that are not yet derived from the underlying theory or validated against real failure data. This document closes that gap, matching the depth of the sibling documents `docs/anomaly-detection-theory.md`, `docs/probe-budget-allocation.md`, and `docs/icmp-probe-design.md`.
+> **Status:** Research document — feeds directly into the collector's Phase 4 (MDP adaptive scheduler) and Phase 5 (probe-budget allocation) described in `the phase epics (#165)`.
+> **Priority:** High — the finite-state approximation currently sketched in `the phase epics (#165)` uses hard-coded thresholds (loss>1%, rtt_p95>2x baseline) that are not yet derived from the underlying theory or validated against real failure data. This document closes that gap, matching the depth of the sibling documents `docs/anomaly-detection-theory.md`, `docs/probe-budget-allocation.md`, and `docs/icmp-probe-design.md`.
 
 ---
 
@@ -27,7 +27,7 @@ V_i(s) = max_a { R_a(s) + sum_s' p_a(s,s') * V_{i-1}(s') }
 ```
 repeated until convergence, yielding an optimal policy. Critically, the resulting **optimal policy is proven to be a threshold-type policy**: the processor should switch from capturing to analyzing (or vice versa) once queue occupancy crosses a threshold that depends on the current state, not on a fixed schedule. The paper validates this threshold policy against a real Linux-based probe and shows the real system's throughput closely tracks the theoretical optimum.
 
-**Important correction versus the current roadmap wording:** Zabala et al.'s MDP is about **resource allocation within a single probe process** (capture vs. analysis contention on one CPU), not directly a *multi-target reachability scheduler* choosing which remote host to ping next. The collector's Phase 4 finite-state design (STABLE/SUSPECT/DEGRADED/DOWN per target) is a reasonable **practical analogy** — it borrows the *threshold-policy* insight (switch behavior based on a state threshold, not a fixed timer) — but it is not a literal implementation of Zabala's queueing MDP. This distinction should be made explicit in `ROADMAP.md` to avoid overstating the direct applicability of the citation.
+**Important correction versus the current roadmap wording:** Zabala et al.'s MDP is about **resource allocation within a single probe process** (capture vs. analysis contention on one CPU), not directly a *multi-target reachability scheduler* choosing which remote host to ping next. The collector's Phase 4 finite-state design (STABLE/SUSPECT/DEGRADED/DOWN per target) is a reasonable **practical analogy** — it borrows the *threshold-policy* insight (switch behavior based on a state threshold, not a fixed timer) — but it is not a literal implementation of Zabala's queueing MDP. This distinction should be made explicit in `the phase epics (#165)` to avoid overstating the direct applicability of the citation.
 
 ### 1.3 The Multi-Target Reachability-Scheduling Literature (Closer to the Collector's Actual Problem)
 
@@ -51,13 +51,13 @@ The roadmap's transition rule `STABLE -> SUSPECT if loss > 1% OR rtt_p95 > 2x ba
 
 ### 2.3 Empirical Validation Requirement (Unavoidable)
 
-Both Zabala et al. (2023) and Mahmoody et al. (2015) emphasize that their theoretical schedules were **validated against real captured data / real probes**, not deployed on assumed parameters. The collector roadmap should follow the same discipline: before shipping Phase 4, backtest the CUSUM-derived STABLEâ†’SUSPECT threshold (Â§2.2A above) against at least 30 days of the standalone monitor's historical `ping_samples`/`events` tables, exactly as already scoped in `docs/gap-analysis/research-guide-for-gap-topics.md` Â§4.2â€“4.4. This document supplies the missing theoretical justification for *why* CUSUM-based thresholds are preferable to arbitrary constants; the research guide supplies the *validation procedure*.
+Both Zabala et al. (2023) and Mahmoody et al. (2015) emphasize that their theoretical schedules were **validated against real captured data / real probes**, not deployed on assumed parameters. The collector roadmap should follow the same discipline: before shipping Phase 4, backtest the CUSUM-derived STABLEâ†’SUSPECT threshold (Â§2.2A above) against at least 30 days of the standalone monitor's historical `ping_samples`/`events` tables, exactly as already scoped in `the removed gap-analysis notes (git history)` Â§4.2â€“4.4. This document supplies the missing theoretical justification for *why* CUSUM-based thresholds are preferable to arbitrary constants; the research guide supplies the *validation procedure*.
 
 ---
 
 ## Part 3 — Connecting to Probe-Budget Allocation (Phase 5)
 
-Once a target enters SUSPECT/DEGRADED, Phase 5's Frank-Wolfe-approximated budget allocation (already detailed in `docs/probe-budget-allocation.md`) determines *how much* extra probing that target receives relative to others under a global budget. The theoretical link between Phase 4 and Phase 5 is that Phase 4's finite states are effectively a discretized version of the same "uncertainty" signal that Phase 5 uses continuously via rolling RTT variance (Welford's algorithm, per `ROADMAP.md` Phase 5). Both should be described as two views of one underlying quantity — uncertainty about target health — rather than as unrelated mechanisms, so a future refactor could unify them into a single variance-driven scheduler instead of maintaining two parallel probe-rate-adjustment mechanisms.
+Once a target enters SUSPECT/DEGRADED, Phase 5's Frank-Wolfe-approximated budget allocation (already detailed in `docs/probe-budget-allocation.md`) determines *how much* extra probing that target receives relative to others under a global budget. The theoretical link between Phase 4 and Phase 5 is that Phase 4's finite states are effectively a discretized version of the same "uncertainty" signal that Phase 5 uses continuously via rolling RTT variance (Welford's algorithm, per `the phase epics (#165)` Phase 5). Both should be described as two views of one underlying quantity — uncertainty about target health — rather than as unrelated mechanisms, so a future refactor could unify them into a single variance-driven scheduler instead of maintaining two parallel probe-rate-adjustment mechanisms.
 
 ---
 
@@ -65,11 +65,11 @@ Once a target enters SUSPECT/DEGRADED, Phase 5's Frank-Wolfe-approximated budget
 
 | Item | File | Status |
 |---|---|---|
-| Cite Cohen et al. (2013) and Mahmoody et al. (2015) alongside Zabala et al. (2023) in `ROADMAP.md` Phase 4 | `docs/collector/ROADMAP.md` | **Missing — add this** |
-| Clarify that Zabala et al. models single-processor capture/analysis contention, not multi-target reachability scheduling | `docs/collector/ROADMAP.md` | **Missing — add this** |
+| Cite Cohen et al. (2013) and Mahmoody et al. (2015) alongside Zabala et al. (2023) in `the phase epics (#165)` Phase 4 | `the phase epics (#165)` | **Missing — add this** |
+| Clarify that Zabala et al. models single-processor capture/analysis contention, not multi-target reachability scheduling | `the phase epics (#165)` | **Missing — add this** |
 | Replace ad hoc `loss>1% OR rtt_p95>2x` rule with CUSUM-alarm-based transition (reusing `anomaly-detection-theory.md` Â§2.2 parameters) | `collector/__main__.py` (Phase 4 state machine) | Specified here — needs implementation |
-| Backtest CUSUM-derived thresholds against 30+ days of `monitor/` historical data before enabling in production | N/A (validation step) | Already scoped in `docs/gap-analysis/research-guide-for-gap-topics.md` Â§4 |
-| Document the shared "uncertainty" interpretation linking Phase 4 states and Phase 5 variance weights | `docs/collector/ROADMAP.md` | **Missing — add this** |
+| Backtest CUSUM-derived thresholds against 30+ days of `monitor/` historical data before enabling in production | N/A (validation step) | Already scoped in `the removed gap-analysis notes (git history)` Â§4 |
+| Document the shared "uncertainty" interpretation linking Phase 4 states and Phase 5 variance weights | `the phase epics (#165)` | **Missing — add this** |
 
 ---
 

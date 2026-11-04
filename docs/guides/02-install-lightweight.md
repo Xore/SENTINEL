@@ -56,7 +56,7 @@ If `python3-bpfcc` is absent, the collector skips Phase C13 checks and logs a
 structured warning — all other checks continue normally.
 
 > **Research gate:** Before enabling Phase C13 on Raspberry Pi, complete research
-> task R2 in [`docs/gap-analysis/research-guide-for-gap-topics.md`](../gap-analysis/research-guide-for-gap-topics.md).
+> task R2 in `the removed gap-analysis notes (git history)`.
 
 ---
 

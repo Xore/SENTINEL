@@ -10,9 +10,9 @@ Phase 1 (project scaffold) complete. Phase 2 (core network probes) complete.
 Scheduler and check base class also incorporate the `asyncio.TaskGroup` /
 semaphore / shared-session patterns from
 [`../docs/guides/ASYNCIO-OPTIMIZATION.md`](../docs/guides/ASYNCIO-OPTIMIZATION.md).
-See the phased plan in
-[`../docs/guides/OPUS-AGENT-GUIDE-V2.md`](../docs/guides/OPUS-AGENT-GUIDE-V2.md)
-§4 and the primary design spec
+See the phased plan in the
+[delivery roadmap epic #165](https://github.com/Xore/SENTINEL/issues/165)
+and the primary design spec
 [`../docs/collector/COLLECTOR-V2-REFACTOR.md`](../docs/collector/COLLECTOR-V2-REFACTOR.md).
 
 | Piece | Module | Done |

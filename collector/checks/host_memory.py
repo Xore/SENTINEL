@@ -4,7 +4,7 @@ an instantaneous used-ratio snapshot (no delta needed, unlike CPU jiffies).
 Standalone in this claim: not yet registered by `collector/__main__.py` and
 does not create any OTel instrument. Registration and metric emission are a
 later, separately reviewed claim (see the S3-01B forward package in
-docs/guides/AGENT-COORDINATION.md).
+the former coordination ledger (git history)).
 """
 from __future__ import annotations
 

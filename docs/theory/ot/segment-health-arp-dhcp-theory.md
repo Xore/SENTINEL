@@ -1,7 +1,7 @@
 # Segment Health: ARP Storm & DHCP Starvation Detection Theory
 ## Academic Research for `collector/` Phase 3 Implementation
 
-> **Status:** Research document — feeds directly into `docs/collector/ROADMAP.md` Phase 3 (`net_arp.py`, `net_segment_health.py`, `net_dhcp.py`) and the "excessive client" detection goal described there.
+> **Status:** Research document — feeds directly into `the phase epics (#165)` Phase 3 (`net_arp.py`, `net_segment_health.py`, `net_dhcp.py`) and the "excessive client" detection goal described there.
 > **Priority:** Medium-High — Phase 3's current spec leaves the ARP-rate anomaly threshold as an unspecified "> N ARP replies per minute" and gives no detection method for DHCP-side congestion beyond a simple lease-percentage check. This document supplies concrete, citable detection methods and closes that gap, matching the depth of the sibling documents already in `docs/` (`anomaly-detection-theory.md`, `mdp-adaptive-scheduling-theory.md`, `probe-budget-allocation.md`).
 
 ---
@@ -16,7 +16,7 @@ The roadmap's current placeholder ("> N ARP replies per minute" from an IP) is a
 
 Combining two independent academic detection families gives a stronger signal than rate alone:
 
-**A. Volumetric/rate-based detection (broadcast storms).** Track ARP replies-per-minute per source IP using the ARP table diff already available from the standalone monitor's neighbour-table polling. Ijcsi's "ARP Storm Detection and Prevention Measures" formalizes the storm case as a sustained deviation from a learned per-host baseline rate rather than a single global constant — supporting the same "derive from your own baseline" approach already recommended in `docs/gap-analysis/research-guide-for-gap-topics.md` Â§7 for this exact metric.
+**A. Volumetric/rate-based detection (broadcast storms).** Track ARP replies-per-minute per source IP using the ARP table diff already available from the standalone monitor's neighbour-table polling. Ijcsi's "ARP Storm Detection and Prevention Measures" formalizes the storm case as a sustained deviation from a learned per-host baseline rate rather than a single global constant — supporting the same "derive from your own baseline" approach already recommended in `the removed gap-analysis notes (git history)` Â§7 for this exact metric.
 
 **B. Consistency-based detection (spoofing).** DS-ARP (Hindawi, *The Scientific World Journal*, 2014, "DS-ARP: A New Detection Scheme for ARP Spoofing Attacks Based on Routing Trace for Ubiquitous Environments") detects spoofing not by rate but by **cross-checking the claimed IP-MAC binding against an independent routing/path trace** — if a host's MAC-to-IP mapping changes without a corresponding, plausible network-path change, it is flagged. For this collector, the practical equivalent is: maintain a **persistent IPâ†’MAC binding table** (already partially implied by the existing ARP/neighbour polling) and alert whenever an existing binding changes MAC address without the old MAC disappearing entirely from the segment first (a legitimate device replacement typically shows old-MAC-vanishes-then-new-MAC-appears, not old-and-new-MAC-both-claiming-the-same-IP simultaneously).
 
@@ -30,7 +30,7 @@ A 2022 SDN-focused paper (MDPI *Electronics* 11(13):1965, "An Extendable Softwar
 // Check 1 — Storm/flood (volumetric)
 // rate = arp_replies_from_ip / poll_interval_minutes
 // threshold = per-IP baseline_mean + 3*baseline_stddev (derived empirically,
-// per docs/research-guide-for-gap-topics.md §7.2-7.3 — NOT a fixed constant)
+// per docs/the removed gap-analysis research guide (git history) §7.2-7.3 — NOT a fixed constant)
 
 // Check 2 — Spoofing (binding consistency)
 // For each IP in the binding table:
@@ -43,7 +43,7 @@ This directly implements the storm-vs-spoofing distinction from the literature r
 
 ### 1.4 Applicability to Wireless/OT Segments
 
-The wireless sensor network broadcast-storm literature (MDPI *Sensors* 11(6):5952, "Adaptive Broadcasting Method Using Neighbor Type Information in Wireless Sensor Networks") is a useful cross-domain reference confirming that **broadcast storms scale with neighbor density**, not just attack intent — a legitimately crowded Wi-Fi segment (many IoT devices) can trigger false positives on a naive global threshold. This reinforces per-segment, density-aware baselining (Phase 3b's `net_segment_health.py`) rather than a single network-wide constant, and is consistent with the TU Munich (2024) finding already cited in `docs/collector/ROADMAP.md` that congestion should be correlated against neighbour count.
+The wireless sensor network broadcast-storm literature (MDPI *Sensors* 11(6):5952, "Adaptive Broadcasting Method Using Neighbor Type Information in Wireless Sensor Networks") is a useful cross-domain reference confirming that **broadcast storms scale with neighbor density**, not just attack intent — a legitimately crowded Wi-Fi segment (many IoT devices) can trigger false positives on a naive global threshold. This reinforces per-segment, density-aware baselining (Phase 3b's `net_segment_health.py`) rather than a single network-wide constant, and is consistent with the TU Munich (2024) finding already cited in `the phase epics (#165)` that congestion should be correlated against neighbour count.
 
 ---
 
@@ -86,11 +86,11 @@ Most recent detection papers (2023â€“2025) frame DHCP starvation mitigation
 |---|---|---|
 | Volumetric ARP-rate check with per-host baseline (mean+3Ïƒ, empirically derived) | `collector/checks/net_arp.py` (new) | Specified here — needs implementation |
 | IP-MAC binding-consistency check (spoofing detection, independent of rate) | `collector/checks/net_arp.py` (new) | **Missing from current roadmap — add this** |
-| Density-aware baselining correlated with neighbour count | `collector/checks/net_segment_health.py` (new) | Partially specified in `ROADMAP.md` Â§3b — now grounded in WSN broadcast-storm literature |
+| Density-aware baselining correlated with neighbour count | `collector/checks/net_segment_health.py` (new) | Partially specified in `the phase epics (#165)` Â§3b — now grounded in WSN broadcast-storm literature |
 | DHCP message-type distribution tracking (DISCOVER/OFFER/REQUEST/ACK/DECLINE) | `collector/checks/net_dhcp.py` (new) | **Missing — add this** |
 | Hellinger-distance-based distribution anomaly check | `collector/checks/net_dhcp.py` (new) | **Missing — add this** |
 | DECLINE-to-ACK ratio tracking (Induced DHCP Starvation indicator) | `collector/checks/net_dhcp.py` (new) | **Missing — add this** |
-| Explicit note that SDN-specific mitigation literature does not transfer to this non-SDN agent | `docs/collector/ROADMAP.md` Phase 3 | **Missing — add this** |
+| Explicit note that SDN-specific mitigation literature does not transfer to this non-SDN agent | `the phase epics (#165)` Phase 3 | **Missing — add this** |
 
 ---
 

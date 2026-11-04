@@ -37,7 +37,7 @@ where \(A_i\) are the minimal cut set events. For a simple series path (every ho
 | DNS resolution vs. direct-IP fallback (if the collector supports both) | OR | Analogous redundancy |
 | Target-side reachability (final hop to the monitored device/service) | AND (series, terminal) | No redundancy modeled at the target end |
 
-This table should be treated as a starting taxonomy, not a final answer — it needs to be validated against the project's actual documented network topology (per `docs/07-network-map-and-monitoring-roadmap.md`) before being encoded as a fixed fault-tree structure in code.
+This table should be treated as a starting taxonomy, not a final answer — it needs to be validated against the project's actual documented network topology (per `epic #185 (network map)`) before being encoded as a fixed fault-tree structure in code.
 
 ### 2.3 Dynamic Fault Trees for Sequence-Dependent Failures
 
@@ -64,7 +64,7 @@ The fault tree's minimal cut sets are directly usable as **candidate hypotheses*
 
 | Item | File | Status |
 |---|---|---|
-| Enumerate the project's actual path topology and map segments to AND/OR/PAND gates (§2.2) | new design doc, cross-referencing `docs/07-network-map-and-monitoring-roadmap.md` | Add when building |
+| Enumerate the project's actual path topology and map segments to AND/OR/PAND gates (§2.2) | new design doc, cross-referencing `epic #185 (network map)` | Add when building |
 | Model sequence-dependent routed-uplink failover as a dynamic (PAND) fault tree, not static OR | network-path topology contract | Add when building |
 | Choose Markov-chain quantification over pure combinatorial FTA given transient/self-healing failure modes | RCA pipeline design | Add when building |
 | Feed minimal cut sets into the RCA pipeline as ranked candidate hypotheses | `docs/rca-causal-inference.md` pipeline | Cross-check on implementation |
