@@ -7,10 +7,10 @@ import asyncio
 import pytest
 from collector.checks.host_service import (
     KNOWN_INACTIVE_STATES,
-    MAX_UNIT_NAME_LEN,
     HostServiceCheck,
     _query_service_state,
 )
+from collector.validation import MAX_UNIT_NAME_LEN
 
 
 class _FakeProcess:

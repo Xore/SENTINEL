@@ -9,6 +9,13 @@ import pytest
 import collector.__main__ as main_module
 from collector.__main__ import main
 from collector.checks import BaseCheck, CheckResult
+from collector.checks.host_cpu import HostCpuCheck
+from collector.checks.host_disk import HostDiskCheck
+from collector.checks.host_load import HostLoadCheck
+from collector.checks.host_memory import HostMemoryCheck
+from collector.checks.host_network import HostNetworkCheck
+from collector.checks.host_process import HostProcessCheck
+from collector.checks.host_service import HostServiceCheck
 from collector.checks.net_dns import DnsCheck
 from collector.checks.net_http import HttpCheck
 from collector.checks.net_icmp import IcmpCheck
@@ -41,10 +48,23 @@ class _FakeHistogram:
         self.values.append(amount)
 
 
+class _FakeGauge:
+    def __init__(self):
+        self.values: list[float] = []
+
+    def set(self, amount, attributes=None):  # pylint: disable=unused-argument
+        self.values.append(amount)
+
+
 class _FakeMeter:
     def __init__(self):
         self.counters: dict[str, _FakeCounter] = {}
         self.histograms: dict[str, _FakeHistogram] = {}
+        self.gauges: dict[str, _FakeGauge] = {}
+
+    # Host checks (issue #31) create synchronous gauges at construction.
+    def create_gauge(self, name, description=None, unit=None):  # pylint: disable=unused-argument
+        return self.gauges.setdefault(name, _FakeGauge())
 
     # description/unit are unused for the same duck-typing reason as above.
     def create_counter(self, name, description=None, unit=None):  # pylint: disable=unused-argument
@@ -215,7 +235,20 @@ class TestBuildChecks:
     gates whether it actually runs; construction itself is unconditional.
     """
 
-    def test_no_targets_configured_returns_only_heartbeat(self, settings):
+    def test_no_targets_configured_returns_heartbeat_and_default_host_checks(self, settings):
+        checks = main_module._build_checks(  # pylint: disable=protected-access
+            settings, meter=None, log=main_module.structlog.get_logger(), semaphore=None
+        )
+        assert [type(c) for c in checks] == [
+            main_module._HeartbeatCheck,  # pylint: disable=protected-access
+            HostCpuCheck,
+            HostMemoryCheck,
+            HostLoadCheck,
+            HostDiskCheck,
+        ]
+
+    def test_host_disabled_returns_only_heartbeat(self):
+        settings = load_settings(collector_id="c", host={"enabled": False})
         checks = main_module._build_checks(  # pylint: disable=protected-access
             settings, meter=None, log=main_module.structlog.get_logger(), semaphore=None
         )
@@ -233,6 +266,7 @@ class TestBuildChecks:
                 "enabled": True,
                 "targets": [{"target_id": "lat-1", "host": "10.0.0.1"}],
             },
+            host={"enabled": False},
         )
         checks = main_module._build_checks(  # pylint: disable=protected-access
             settings, meter=None, log=main_module.structlog.get_logger(), semaphore=None
@@ -296,6 +330,7 @@ class TestBuildChecks:
     def test_disabled_family_does_not_construct_checks(self, family, target):
         settings = load_settings(
             collector_id="c",
+            host={"enabled": False},
             **{family: {"enabled": False, "targets": [target]}},
         )
         checks = main_module._build_checks(  # pylint: disable=protected-access
@@ -315,3 +350,82 @@ class TestBuildChecks:
         )
 
         assert not any(isinstance(check, LatencyCheck) for check in checks)
+
+
+class TestBuildHostChecks:
+    """Issue #31: host-check registration. A disabled sub-family or an empty
+    list constructs nothing; every configured entry gets exactly one check."""
+
+    @staticmethod
+    def _build(**host):
+        settings = load_settings(collector_id="c", host=host)
+        return main_module._build_host_checks(  # pylint: disable=protected-access
+            settings, meter=None, semaphore=None
+        )
+
+    def test_every_sub_family_constructs_one_check_per_entry(self):
+        checks = self._build(
+            disks=[{"target_id": "root", "path": "/"}, {"target_id": "data", "path": "/srv"}],
+            interfaces=["eth0", "wlan0"],
+            processes=[{"target_id": "sshd", "process_name": "sshd"}],
+            services=[{"target_id": "collector", "service_name": "sentinel-collector"}],
+        )
+        counts: dict[type, int] = {}
+        for check in checks:
+            counts[type(check)] = counts.get(type(check), 0) + 1
+        assert counts == {
+            HostCpuCheck: 1,
+            HostMemoryCheck: 1,
+            HostLoadCheck: 1,
+            HostDiskCheck: 2,
+            HostNetworkCheck: 2,
+            HostProcessCheck: 1,
+            HostServiceCheck: 1,
+        }
+        disks = [c for c in checks if isinstance(c, HostDiskCheck)]
+        assert {(c.target_id, c.path) for c in disks} == {("root", "/"), ("data", "/srv")}
+
+    def test_disabled_scalar_families_are_not_constructed(self):
+        checks = self._build(cpu=False, memory=False, load=False, disks=[])
+        assert not checks
+
+    def test_family_switch_off_constructs_nothing(self):
+        checks = self._build(
+            enabled=False,
+            interfaces=["eth0"],
+            processes=[{"target_id": "sshd", "process_name": "sshd"}],
+        )
+        assert not checks
+
+    def test_service_timeout_is_passed_through(self):
+        checks = self._build(
+            services=[{"target_id": "collector", "service_name": "sentinel-collector"}],
+            service_timeout_s=2.5,
+        )
+        service = next(c for c in checks if isinstance(c, HostServiceCheck))
+        assert service._timeout_s == 2.5  # pylint: disable=protected-access
+
+    def test_instruments_are_created_once_at_construction(self):
+        meter = _FakeMeter()
+        settings = load_settings(collector_id="c", host={"interfaces": ["eth0"]})
+        main_module._build_host_checks(  # pylint: disable=protected-access
+            settings, meter=meter, semaphore=None
+        )
+        assert set(meter.gauges) == {
+            "sentinel_collector_host_cpu_utilization_ratio",
+            "sentinel_collector_host_memory_used_ratio",
+            "sentinel_collector_host_load1",
+            "sentinel_collector_host_load5",
+            "sentinel_collector_host_load15",
+            "sentinel_collector_host_disk_used_ratio",
+            "sentinel_collector_host_network_receive_bytes_per_second",
+            "sentinel_collector_host_network_transmit_bytes_per_second",
+        }
+
+    def test_disabled_family_creates_no_instruments(self):
+        meter = _FakeMeter()
+        settings = load_settings(collector_id="c", host={"enabled": False})
+        main_module._build_host_checks(  # pylint: disable=protected-access
+            settings, meter=meter, semaphore=None
+        )
+        assert not meter.gauges

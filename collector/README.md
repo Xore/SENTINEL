@@ -7,6 +7,8 @@ frozen v1 Go collector lives on the `release/v1.0` branch and the `v1.0` tag.
 ## Status
 
 Phase 1 (project scaffold) complete. Phase 2 (core network probes) complete.
+Phase 3 host-health checks are registered and emit the `sentinel_collector_host_*`
+families from [`../docs/contracts/METRICS.md`](../docs/contracts/METRICS.md).
 Scheduler and check base class also incorporate the `asyncio.TaskGroup` /
 semaphore / shared-session patterns from
 [`../docs/guides/ASYNCIO-OPTIMIZATION.md`](../docs/guides/ASYNCIO-OPTIMIZATION.md).
@@ -33,7 +35,8 @@ and the primary design spec
 | HTTP/HTTPS probe (shared session) | `checks/net_http.py` | ✅ |
 | DNS resolution probe | `checks/net_dns.py` | ✅ |
 | RTT jitter probe | `checks/net_latency.py` | ✅ |
-| OS health (CPU/mem/disk/net) | `os_health/` | ☐ |
+| Host health (CPU/mem/load/disk/net/process/service) | `checks/host_*.py` | ✅ |
+| Shared bounded-identifier validators | `validation.py` | ✅ |
 
 ## Development
 

@@ -2,10 +2,9 @@
 configured mount path. Portable (works on Linux/Windows/macOS), unlike the
 other host checks in this claim that read Linux-specific `/proc` files.
 
-Standalone in this claim: not yet registered by `collector/__main__.py` and
-does not create any OTel instrument. Registration and metric emission are a
-later, separately reviewed claim (see the S3-01B forward package in
-the former coordination ledger (git history)).
+Emits `sentinel_collector_host_disk_used_ratio` with the operator-assigned
+`target_id` (docs/contracts/METRICS.md, Phase 3 host families; issue #50). A
+failed read emits nothing.
 """
 from __future__ import annotations
 
@@ -18,24 +17,12 @@ from opentelemetry.metrics import Meter
 from collector.checks import BaseCheck, CheckResult
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
+from collector.validation import validate_mount_path, validate_target_id
 
 log = structlog.get_logger()
 
 DEFAULT_DISK_PATH = "/"
-
-
-def _validate_mount_path(value: str) -> str:
-    """Bound the configured mount path — non-empty, single-line, printable.
-
-    The path is an operational value only: `METRICS.md` forbids raw paths as
-    metric labels, and this check keeps it out of `CheckResult` entirely,
-    reporting it through structured logs instead.
-    """
-    if not isinstance(value, str) or not value or value != value.strip():
-        raise ValueError(f"path must be a non-empty, non-whitespace-padded value: got {value!r}")
-    if not value.isprintable():
-        raise ValueError("path must not contain control characters")
-    return value
+DEFAULT_DISK_TARGET_ID = "root"
 
 
 def _disk_used_ratio(path: str) -> float:
@@ -56,7 +43,8 @@ def _disk_used_ratio(path: str) -> float:
 
 
 class HostDiskCheck(BaseCheck):
-    """Disk used-ratio for one configured mount path."""
+    """Disk used-ratio for one configured mount path, labelled by the
+    operator-assigned `target_id` (issue #50) — never by the path."""
 
     name = "host_disk"
     scan_level = 1
@@ -68,10 +56,24 @@ class HostDiskCheck(BaseCheck):
         meter: Meter | None,
         *,
         path: str = DEFAULT_DISK_PATH,
+        target_id: str = DEFAULT_DISK_TARGET_ID,
         semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
-        self.path = _validate_mount_path(path)
+        self.path = validate_mount_path(path)
+        self.target_id = validate_target_id(target_id)
+        self._used_ratio = (
+            meter.create_gauge(
+                "sentinel_collector_host_disk_used_ratio",
+                description="Filesystem used ratio for one configured mount",
+                unit="1",
+            )
+            if meter is not None
+            else None
+        )
+
+    def is_enabled(self) -> bool:
+        return super().is_enabled() and self.config.host.enabled
 
     async def run(self) -> CheckResult:
         try:
@@ -84,4 +86,10 @@ class HostDiskCheck(BaseCheck):
             # structured log; the result carries only the exception type.
             return CheckResult(ok=False, error=type(exc).__name__)
 
-        return CheckResult(ok=True, metrics={"disk_used_ratio": used_ratio}, labels={})
+        if self._used_ratio is not None:
+            self._used_ratio.set(used_ratio, attributes={"target_id": self.target_id})
+        return CheckResult(
+            ok=True,
+            metrics={"disk_used_ratio": used_ratio},
+            labels={"target_id": self.target_id},
+        )

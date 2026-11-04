@@ -1,10 +1,8 @@
 """Linux memory utilization check (host_memory) — reads `/proc/meminfo` for
 an instantaneous used-ratio snapshot (no delta needed, unlike CPU jiffies).
 
-Standalone in this claim: not yet registered by `collector/__main__.py` and
-does not create any OTel instrument. Registration and metric emission are a
-later, separately reviewed claim (see the S3-01B forward package in
-the former coordination ledger (git history)).
+Emits `sentinel_collector_host_memory_used_ratio` (docs/contracts/METRICS.md,
+Phase 3 host families). A failed read emits nothing.
 """
 from __future__ import annotations
 
@@ -75,6 +73,18 @@ class HostMemoryCheck(BaseCheck):
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
         self._meminfo_path = meminfo_path
+        self._used_ratio = (
+            meter.create_gauge(
+                "sentinel_collector_host_memory_used_ratio",
+                description="Host memory used ratio (1 - MemAvailable/MemTotal)",
+                unit="1",
+            )
+            if meter is not None
+            else None
+        )
+
+    def is_enabled(self) -> bool:
+        return super().is_enabled() and self.config.host.enabled and self.config.host.memory
 
     async def run(self) -> CheckResult:
         if sys.platform != "linux":
@@ -110,4 +120,6 @@ class HostMemoryCheck(BaseCheck):
             return CheckResult(ok=False, error=type(exc).__name__)
 
         used_ratio = 1.0 - (available_kb / total_kb)
+        if self._used_ratio is not None:
+            self._used_ratio.set(used_ratio)
         return CheckResult(ok=True, metrics={"memory_used_ratio": used_ratio}, labels={})

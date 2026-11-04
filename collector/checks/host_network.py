@@ -3,15 +3,14 @@ RX/TX byte rate from the delta between two consecutive `/proc/net/dev`
 samples across scheduler cycles, mirroring `host_cpu`'s jiffies-delta
 approach.
 
-Standalone in this claim: not yet registered by `collector/__main__.py` and
-does not create any OTel instrument. Registration and metric emission are a
-later, separately reviewed claim (see the S3-01B forward package in
-the former coordination ledger (git history)).
+Emits `sentinel_collector_host_network_receive_bytes_per_second` and
+`..._transmit_bytes_per_second` with the bounded `interface` label
+(docs/contracts/METRICS.md, Phase 3 host families) only for a real interval:
+the first-sample baseline and a counter reset emit nothing.
 """
 from __future__ import annotations
 
 import asyncio
-import re
 import sys
 import time
 
@@ -21,36 +20,12 @@ from opentelemetry.metrics import Meter
 from collector.checks import BaseCheck, CheckResult
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
+from collector.validation import validate_interface
 
 log = structlog.get_logger()
 
 DEFAULT_NET_DEV_PATH = "/proc/net/dev"
 DEFAULT_INTERFACE = "eth0"
-
-# Linux caps an interface name at `IFNAMSIZ - 1` and forbids whitespace and
-# '/'. `interface` is an allowed `METRICS.md` label, so it must still be
-# bounded before it can be emitted as one.
-MAX_IFNAME_LEN = 15
-_INTERFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
-
-
-def _validate_interface(value: str) -> str:
-    """Bound the interface name so it is safe as a metric label."""
-    if not isinstance(value, str) or not value or value != value.strip():
-        raise ValueError(
-            f"interface must be a non-empty, non-whitespace-padded value: got {value!r}"
-        )
-    if len(value) > MAX_IFNAME_LEN:
-        raise ValueError(
-            f"interface must be at most {MAX_IFNAME_LEN} characters (IFNAMSIZ-1): got {value!r}"
-        )
-    if not _INTERFACE_RE.match(value):
-        raise ValueError(
-            "interface must start with an alphanumeric character and contain only "
-            f"alphanumerics, '.', '_', ':' or '-': got {value!r}"
-        )
-    return value
-
 
 def _parse_interface_line(text: str, interface: str) -> tuple[int, int]:
     """Return `(rx_bytes, tx_bytes)` for `interface` from `/proc/net/dev`
@@ -108,9 +83,28 @@ class HostNetworkCheck(BaseCheck):
         semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
-        self.interface = _validate_interface(interface)
+        self.interface = validate_interface(interface)
         self._net_dev_path = net_dev_path
         self._prev: tuple[float, int, int] | None = None
+        self._rates = (
+            (
+                meter.create_gauge(
+                    "sentinel_collector_host_network_receive_bytes_per_second",
+                    description="Interface receive rate over the last sampling interval",
+                    unit="By/s",
+                ),
+                meter.create_gauge(
+                    "sentinel_collector_host_network_transmit_bytes_per_second",
+                    description="Interface transmit rate over the last sampling interval",
+                    unit="By/s",
+                ),
+            )
+            if meter is not None
+            else None
+        )
+
+    def is_enabled(self) -> bool:
+        return super().is_enabled() and self.config.host.enabled
 
     async def run(self) -> CheckResult:
         if sys.platform != "linux":
@@ -158,6 +152,10 @@ class HostNetworkCheck(BaseCheck):
 
         rx_bytes_per_s = (rx_bytes - prev_rx) / elapsed_s
         tx_bytes_per_s = (tx_bytes - prev_tx) / elapsed_s
+        attributes = {"interface": self.interface}
+        if self._rates is not None:
+            self._rates[0].set(rx_bytes_per_s, attributes=attributes)
+            self._rates[1].set(tx_bytes_per_s, attributes=attributes)
         return CheckResult(
             ok=True,
             metrics={

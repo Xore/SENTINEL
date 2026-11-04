@@ -96,6 +96,50 @@ enabled with its own targets. This avoids multiplying packet volume silently.
 Each per-type `enabled` flag gates construction in the collector entry point;
 scan level remains the independent scheduler eligibility gate.
 
+## Phase 3 host families
+
+Host vitals for the three-layer fleet view (#31). All are synchronous gauges
+set from a completed measurement; a check that has no real sample — first
+cycle of a delta-based family, a counter reset, an unreadable `/proc` entry,
+an undetermined service state — sets nothing rather than a fabricated zero.
+
+| Metric | Type | Unit | Extra labels | Cardinality |
+|---|---|---|---|---:|
+| `sentinel_collector_host_cpu_utilization_ratio` | gauge | `1` | none | 1/collector |
+| `sentinel_collector_host_memory_used_ratio` | gauge | `1` | none | 1/collector |
+| `sentinel_collector_host_load1` | gauge | `1` | none | 1/collector |
+| `sentinel_collector_host_load5` | gauge | `1` | none | 1/collector |
+| `sentinel_collector_host_load15` | gauge | `1` | none | 1/collector |
+| `sentinel_collector_host_disk_used_ratio` | gauge | `1` | `target_id` | <= 16/collector |
+| `sentinel_collector_host_network_receive_bytes_per_second` | gauge | `By/s` | `interface` | <= 8/collector |
+| `sentinel_collector_host_network_transmit_bytes_per_second` | gauge | `By/s` | `interface` | <= 8/collector |
+| `sentinel_collector_host_process_running` | gauge | `1` | `target_id` | <= 32/collector |
+| `sentinel_collector_host_service_active` | gauge | `1` | `target_id` | <= 32/collector |
+
+The host configuration contract (`host:` section, `HOST__*` env vars) is:
+
+- `enabled` switches the whole family; `cpu`, `memory` and `load` switch
+  their checks. A disabled or empty sub-family constructs no check and
+  creates no instrument.
+- `disks` is a list of `{target_id, path}`, at most 16, unique `target_id`.
+  The default is one entry, `{target_id: root, path: /}`. The label is the
+  operator-assigned `target_id`; the mount path never becomes a label (#50).
+- `interfaces` is a list of at most 8 unique interface names, each at most
+  15 characters (`IFNAMSIZ - 1`) from `[A-Za-z0-9._:-]`. The name is the
+  `interface` label.
+- `processes` (`{target_id, process_name}`) and `services`
+  (`{target_id, service_name}`) are each at most 32 entries with unique
+  `target_id`. Process and unit names are lookup values only and stay in
+  structured logs.
+- `process_running` is `0` only when every PID was inspectable;
+  `service_active` is `0` only for a state `systemctl` actually reported.
+- Non-Linux hosts degrade the `/proc`- and systemd-based checks to a failed
+  run; disk usage works on every platform.
+
+Identifier rules (`target_id`, interface, process, unit and path bounds) live
+in one module, `collector/validation.py`, used by both configuration loading
+and check construction (#49).
+
 ## Site API query catalogue
 
 The bounded range-query API accepts the exact canonical names above. For every

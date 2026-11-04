@@ -32,26 +32,22 @@ from pydantic_settings import (
 )
 
 from collector.utils.thread_pool import default_worker_count
+from collector.validation import (
+    validate_dns_label,
+    validate_interface,
+    validate_mount_path,
+    validate_process_name,
+    validate_service_name,
+)
 
 # Env var naming the YAML config file, if the caller doesn't pass one explicitly.
 CONFIG_ENV_VAR = "COLLECTOR_CONFIG"
 
-# ADR 0009 — site_id/collector_id are lower-case RFC 1123 DNS labels
-# (1-63 chars). Every database key, API authorization query, metric
-# validation path, and federation envelope relies on this same identity
-# rule, so it is rejected here rather than silently coerced (e.g. lower-
-# cased) — a silent transform would let an operator believe they configured
-# "Site-A" when the system actually identifies the node as "site-a".
-_DNS_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-
-
-def _validate_dns_label(value: str, field_name: str) -> str:
-    if not _DNS_LABEL_RE.match(value):
-        raise ValueError(
-            f"{field_name} must be a lowercase RFC 1123 DNS label 1-63 characters "
-            f"long, matching [a-z0-9]([a-z0-9-]*[a-z0-9])? (ADR 0009): got {value!r}"
-        )
-    return value
+# ADR 0009 identity rule, shared with the check modules (collector.validation,
+# issue #49). Rejected rather than silently coerced (e.g. lower-cased) — a
+# silent transform would let an operator believe they configured "Site-A" when
+# the system actually identifies the node as "site-a".
+_validate_dns_label = validate_dns_label
 
 
 class ConfigError(Exception):
@@ -353,6 +349,130 @@ class LatencyConfig(BaseModel):
 
 
 # --------------------------------------------------------------------------- #
+# Host health (Phase 3, issue #31) — docs/contracts/METRICS.md "Phase 3 host
+# families". Each list is capped so its label stays within the family's
+# stated cardinality budget, and every label-bearing entry carries an
+# operator-assigned `target_id`; paths, process names and unit names are
+# operational lookup values that never become labels.
+# --------------------------------------------------------------------------- #
+_MAX_HOST_DISKS = 16
+_MAX_HOST_INTERFACES = 8
+
+
+def _validate_unique_ids(targets: list[Any], family: str, cap: int) -> list[Any]:
+    if len(targets) > cap:
+        raise ValueError(f"host {family}: at most {cap} allowed, got {len(targets)}")
+    seen: set[str] = set()
+    for target in targets:
+        if target.target_id in seen:
+            raise ValueError(f"host {family}: duplicate target_id {target.target_id!r}")
+        seen.add(target.target_id)
+    return targets
+
+
+class HostDiskTarget(BaseModel):
+    """One mount whose used ratio is reported under `target_id` (issue #50)."""
+
+    target_id: str
+    path: str
+
+    @field_validator("target_id")
+    @classmethod
+    def _validate_target_id(cls, value: str) -> str:
+        return validate_dns_label(value, "target_id")
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        return validate_mount_path(value)
+
+
+class HostProcessTarget(BaseModel):
+    target_id: str
+    process_name: str
+
+    @field_validator("target_id")
+    @classmethod
+    def _validate_target_id(cls, value: str) -> str:
+        return validate_dns_label(value, "target_id")
+
+    @field_validator("process_name")
+    @classmethod
+    def _validate_process_name(cls, value: str) -> str:
+        return validate_process_name(value)
+
+
+class HostServiceTarget(BaseModel):
+    target_id: str
+    service_name: str
+
+    @field_validator("target_id")
+    @classmethod
+    def _validate_target_id(cls, value: str) -> str:
+        return validate_dns_label(value, "target_id")
+
+    @field_validator("service_name")
+    @classmethod
+    def _validate_service_name(cls, value: str) -> str:
+        return validate_service_name(value)
+
+
+def _default_disks() -> list[HostDiskTarget]:
+    return [HostDiskTarget(target_id="root", path="/")]
+
+
+class HostConfig(BaseModel):
+    """Host vitals. `enabled` is the family switch; each sub-family has its
+    own flag or list, and a disabled or empty sub-family constructs no check.
+
+    CPU, memory, load and the root disk are on by default because the fleet
+    view cannot tell host stress from collector failure without them.
+    Interfaces, processes and services are site-specific and start empty.
+    """
+
+    enabled: bool = True
+    cpu: bool = True
+    memory: bool = True
+    load: bool = True
+    disks: list[HostDiskTarget] = Field(default_factory=_default_disks)
+    interfaces: list[str] = Field(default_factory=list)
+    processes: list[HostProcessTarget] = Field(default_factory=list)
+    services: list[HostServiceTarget] = Field(default_factory=list)
+    service_timeout_s: float = Field(default=5.0, gt=0)
+
+    @field_validator("disks")
+    @classmethod
+    def _validate_disks(cls, value: list[HostDiskTarget]) -> list[HostDiskTarget]:
+        return _validate_unique_ids(value, "disks", _MAX_HOST_DISKS)
+
+    @field_validator("interfaces")
+    @classmethod
+    def _validate_interfaces(cls, value: list[str]) -> list[str]:
+        if len(value) > _MAX_HOST_INTERFACES:
+            raise ValueError(
+                f"host interfaces: at most {_MAX_HOST_INTERFACES} allowed, got {len(value)}"
+            )
+        if len(set(value)) != len(value):
+            raise ValueError("host interfaces: duplicate interface name")
+        return [validate_interface(interface) for interface in value]
+
+    @field_validator("processes")
+    @classmethod
+    def _validate_processes(cls, value: list[HostProcessTarget]) -> list[HostProcessTarget]:
+        return _validate_unique_ids(value, "processes", _MAX_TARGETS_PER_FAMILY)
+
+    @field_validator("services")
+    @classmethod
+    def _validate_services(cls, value: list[HostServiceTarget]) -> list[HostServiceTarget]:
+        return _validate_unique_ids(value, "services", _MAX_TARGETS_PER_FAMILY)
+
+    @field_validator("service_timeout_s")
+    @classmethod
+    def _validate_timeout(cls, value: float) -> float:
+        return _validate_finite_timeout(value)
+
+
+# --------------------------------------------------------------------------- #
 # YAML settings source
 # --------------------------------------------------------------------------- #
 class _YamlSettingsSource(PydanticBaseSettingsSource):
@@ -399,6 +519,7 @@ class CollectorSettings(BaseSettings):
     http: HttpConfig = HttpConfig()
     dns: DnsConfig = DnsConfig()
     latency: LatencyConfig = LatencyConfig()
+    host: HostConfig = HostConfig()
     log_level: str = "INFO"
     data_dir: str = "/var/lib/analyselaptop/data"
     # Shared semaphore size capping total concurrent check network operations

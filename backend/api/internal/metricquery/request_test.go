@@ -41,6 +41,16 @@ func TestParseAcceptsCanonicalProbeMetricsAndHistogramProjections(t *testing.T) 
 		"sentinel_collector_latency_rtt_seconds",
 		"sentinel_collector_latency_jitter_seconds",
 		"sentinel_collector_latency_loss_ratio",
+		"sentinel_collector_host_cpu_utilization_ratio",
+		"sentinel_collector_host_memory_used_ratio",
+		"sentinel_collector_host_load1",
+		"sentinel_collector_host_load5",
+		"sentinel_collector_host_load15",
+		"sentinel_collector_host_disk_used_ratio",
+		"sentinel_collector_host_network_receive_bytes_per_second",
+		"sentinel_collector_host_network_transmit_bytes_per_second",
+		"sentinel_collector_host_process_running",
+		"sentinel_collector_host_service_active",
 	}
 	for _, metric := range metrics {
 		t.Run(metric, func(t *testing.T) {

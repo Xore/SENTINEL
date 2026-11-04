@@ -8,11 +8,11 @@ import time
 
 import pytest
 from collector.checks.host_process import (
-    MAX_COMM_LEN,
     HostProcessCheck,
     ProcessScan,
     _scan_for_process,
 )
+from collector.validation import MAX_COMM_LEN
 
 
 def _make_fake_proc(tmp_path, pid_to_comm: dict[str, str]):

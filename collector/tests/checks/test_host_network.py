@@ -8,11 +8,11 @@ import time
 
 import pytest
 from collector.checks.host_network import (
-    MAX_IFNAME_LEN,
     HostNetworkCheck,
     _parse_interface_line,
     _read_interface_counters,
 )
+from collector.validation import MAX_IFNAME_LEN
 
 _NET_DEV = """\
 Inter-|   Receive                                    |  Transmit

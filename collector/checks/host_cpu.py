@@ -1,10 +1,9 @@
 """Linux CPU utilization check (host_cpu) — computes utilization from the
 delta between two consecutive `/proc/stat` samples across scheduler cycles.
 
-Standalone in this claim: not yet registered by `collector/__main__.py` and
-does not create any OTel instrument. Registration and metric emission are a
-later, separately reviewed claim (see the S3-01B forward package in
-the former coordination ledger (git history)).
+Emits `sentinel_collector_host_cpu_utilization_ratio` (docs/contracts/METRICS.md,
+Phase 3 host families) only for a real interval: the first-sample baseline and
+a counter reset emit nothing.
 """
 from __future__ import annotations
 
@@ -83,6 +82,18 @@ class HostCpuCheck(BaseCheck):
         super().__init__(config, meter, semaphore=semaphore)
         self._proc_stat_path = proc_stat_path
         self._prev: tuple[int, int] | None = None
+        self._utilization = (
+            meter.create_gauge(
+                "sentinel_collector_host_cpu_utilization_ratio",
+                description="Host CPU utilization over the last sampling interval",
+                unit="1",
+            )
+            if meter is not None
+            else None
+        )
+
+    def is_enabled(self) -> bool:
+        return super().is_enabled() and self.config.host.enabled and self.config.host.cpu
 
     async def run(self) -> CheckResult:
         if sys.platform != "linux":
@@ -123,4 +134,6 @@ class HostCpuCheck(BaseCheck):
             return CheckResult(ok=True, metrics={}, labels={})
 
         utilization = 1.0 - (idle_delta / total_delta)
+        if self._utilization is not None:
+            self._utilization.set(utilization)
         return CheckResult(ok=True, metrics={"cpu_utilization_ratio": utilization}, labels={})

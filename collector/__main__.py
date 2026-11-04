@@ -13,6 +13,13 @@ import structlog
 from opentelemetry.metrics import Meter
 
 from collector.checks import BaseCheck, CheckResult
+from collector.checks.host_cpu import HostCpuCheck
+from collector.checks.host_disk import HostDiskCheck
+from collector.checks.host_load import HostLoadCheck
+from collector.checks.host_memory import HostMemoryCheck
+from collector.checks.host_network import HostNetworkCheck
+from collector.checks.host_process import HostProcessCheck
+from collector.checks.host_service import HostServiceCheck
 from collector.checks.net_dns import DnsCheck
 from collector.checks.net_http import HttpCheck
 from collector.checks.net_icmp import IcmpCheck
@@ -128,6 +135,52 @@ async def _close_checks(checks: list[BaseCheck], log: structlog.BoundLogger) -> 
             log.warning("check.close_failed", check=check.name, error=str(exc))
 
 
+def _build_host_checks(
+    settings: CollectorSettings,
+    meter: Meter | None,
+    *,
+    semaphore: asyncio.Semaphore | None,
+) -> list[BaseCheck]:
+    """Host-health checks (issue #31). A disabled family, or an empty list,
+    constructs nothing — disabled families never create instruments."""
+    host = settings.host
+    if not host.enabled:
+        return []
+    checks: list[BaseCheck] = []
+    if host.cpu:
+        checks.append(HostCpuCheck(settings, meter, semaphore=semaphore))
+    if host.memory:
+        checks.append(HostMemoryCheck(settings, meter, semaphore=semaphore))
+    if host.load:
+        checks.append(HostLoadCheck(settings, meter, semaphore=semaphore))
+    for disk in host.disks:
+        checks.append(
+            HostDiskCheck(
+                settings, meter, path=disk.path, target_id=disk.target_id, semaphore=semaphore
+            )
+        )
+    for interface in host.interfaces:
+        checks.append(HostNetworkCheck(settings, meter, interface=interface, semaphore=semaphore))
+    for process in host.processes:
+        checks.append(
+            HostProcessCheck(
+                settings, meter, process.target_id, process.process_name, semaphore=semaphore
+            )
+        )
+    for service in host.services:
+        checks.append(
+            HostServiceCheck(
+                settings,
+                meter,
+                service.target_id,
+                service.service_name,
+                timeout_s=host.service_timeout_s,
+                semaphore=semaphore,
+            )
+        )
+    return checks
+
+
 def _build_checks(
     settings: CollectorSettings,
     meter: Meter | None,
@@ -135,7 +188,8 @@ def _build_checks(
     *,
     semaphore: asyncio.Semaphore | None,
 ) -> list[BaseCheck]:
-    """One check per target in each enabled probe family, plus heartbeat."""
+    """One check per target in each enabled probe family, the enabled host
+    checks, plus heartbeat."""
     checks: list[BaseCheck] = [_HeartbeatCheck(settings, meter, log, semaphore=semaphore)]
 
     if settings.icmp.enabled:
@@ -161,6 +215,7 @@ def _build_checks(
         for latency_target in settings.latency.targets:
             checks.append(LatencyCheck(settings, meter, latency_target, semaphore=semaphore))
 
+    checks.extend(_build_host_checks(settings, meter, semaphore=semaphore))
     return checks
 
 
