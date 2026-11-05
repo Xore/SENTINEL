@@ -71,7 +71,8 @@ class _FakeMeter:
         self.gauges: dict[str, _FakeGauge] = {}
         self.observables: dict[str, list] = {}
 
-    # The spool (issue #32) registers observable instruments.
+    # The spool (issue #32) and the host checks (issue #31) register observable
+    # instruments.
     # pylint: disable-next=unused-argument
     def create_observable_gauge(self, name, callbacks=None, description=None, unit=None):
         self.observables[name] = list(callbacks or [])
@@ -80,7 +81,7 @@ class _FakeMeter:
     def create_observable_counter(self, name, callbacks=None, description=None, unit=None):
         self.observables[name] = list(callbacks or [])
 
-    # Host checks (issue #31) create synchronous gauges at construction.
+    # Network checks (ICMP, latency) create synchronous gauges at construction.
     def create_gauge(self, name, description=None, unit=None):  # pylint: disable=unused-argument
         return self.gauges.setdefault(name, _FakeGauge())
 
@@ -448,7 +449,7 @@ class TestBuildHostChecks:
         main_module._build_host_checks(  # pylint: disable=protected-access
             settings, meter=meter, semaphore=None
         )
-        assert set(meter.gauges) == {
+        assert set(meter.observables) == {
             "sentinel_collector_host_cpu_utilization_ratio",
             "sentinel_collector_host_memory_used_ratio",
             "sentinel_collector_host_load1",
@@ -465,6 +466,7 @@ class TestBuildHostChecks:
         main_module._build_host_checks(  # pylint: disable=protected-access
             settings, meter=meter, semaphore=None
         )
+        assert not meter.observables
         assert not meter.gauges
 
 

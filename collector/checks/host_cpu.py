@@ -2,18 +2,23 @@
 delta between two consecutive `/proc/stat` samples across scheduler cycles.
 
 Emits `sentinel_collector_host_cpu_utilization_ratio` (docs/contracts/METRICS.md,
-Phase 3 host families) only for a real interval: the first-sample baseline and
-a counter reset emit nothing.
+Phase 3 host families) only for a real interval, and only while that reading
+is current (`collector.checks.fresh_gauge`): the first-sample baseline emits
+nothing, and a counter reset or a failed read ends the series instead of
+repeating the previous value.
 """
 from __future__ import annotations
 
 import asyncio
 import sys
+import time
+from collections.abc import Callable
 
 import structlog
 from opentelemetry.metrics import Meter
 
 from collector.checks import BaseCheck, CheckResult, host_windows
+from collector.checks.fresh_gauge import fresh_gauge
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
 
@@ -77,19 +82,19 @@ class HostCpuCheck(BaseCheck):
         meter: Meter | None,
         *,
         proc_stat_path: str = DEFAULT_PROC_STAT_PATH,
+        monotonic: Callable[[], float] = time.monotonic,
         semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
         self._proc_stat_path = proc_stat_path
         self._prev: tuple[float, float] | None = None
-        self._utilization = (
-            meter.create_gauge(
-                "sentinel_collector_host_cpu_utilization_ratio",
-                description="Host CPU utilization over the last sampling interval",
-                unit="1",
-            )
-            if meter is not None
-            else None
+        self._utilization = fresh_gauge(
+            meter,
+            "sentinel_collector_host_cpu_utilization_ratio",
+            description="Host CPU utilization over the last sampling interval",
+            unit="1",
+            max_age_s=2 * self.interval_s,
+            monotonic=monotonic,
         )
 
     def is_enabled(self) -> bool:
@@ -102,10 +107,12 @@ class HostCpuCheck(BaseCheck):
             elif sys.platform == "win32":
                 idle, total = await run_in_thread(host_windows.read_cpu_times)
             else:
+                self._utilization.clear()
                 return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires.
+            self._utilization.clear()
             log.warning("check.degraded", check=self.name, error=str(exc))
             # The full message can embed the configured path and raw file
             # content, so it stays in the structured log; the result carries
@@ -127,6 +134,7 @@ class HostCpuCheck(BaseCheck):
             # being swapped underneath us. The baseline above is already
             # refreshed, so skip this interval instead of reporting a clamped
             # utilization that would look like a real measurement.
+            self._utilization.clear()
             log.info(
                 "check.counter_reset",
                 check=self.name,
@@ -136,6 +144,5 @@ class HostCpuCheck(BaseCheck):
             return CheckResult(ok=True, metrics={}, labels={})
 
         utilization = 1.0 - (idle_delta / total_delta)
-        if self._utilization is not None:
-            self._utilization.set(utilization)
+        self._utilization.record(utilization)
         return CheckResult(ok=True, metrics={"cpu_utilization_ratio": utilization}, labels={})

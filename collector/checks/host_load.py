@@ -8,7 +8,9 @@ is otherwise unobtainable, both handled as a normal failed run.
 
 Emits `sentinel_collector_host_load1`, `_load5` and `_load15`
 (docs/contracts/METRICS.md, Phase 3 host families) only for a plausible
-reading.
+reading, and only while it is current (`collector.checks.fresh_gauge`): a
+failed or implausible reading ends the series instead of repeating the
+previous value.
 """
 
 from __future__ import annotations
@@ -16,11 +18,14 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import time
+from collections.abc import Callable
 
 import structlog
 from opentelemetry.metrics import Meter
 
 from collector.checks import BaseCheck, CheckResult
+from collector.checks.fresh_gauge import fresh_gauge
 from collector.config import CollectorSettings
 
 log = structlog.get_logger()
@@ -38,21 +43,25 @@ class HostLoadCheck(BaseCheck):
         config: CollectorSettings,
         meter: Meter | None,
         *,
+        monotonic: Callable[[], float] = time.monotonic,
         semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
-        self._gauges = (
-            tuple(
-                meter.create_gauge(
-                    f"sentinel_collector_host_load{window}",
-                    description=f"{window}-minute system load average",
-                    unit="1",
-                )
-                for window in (1, 5, 15)
+        self._gauges = tuple(
+            fresh_gauge(
+                meter,
+                f"sentinel_collector_host_load{window}",
+                description=f"{window}-minute system load average",
+                unit="1",
+                max_age_s=2 * self.interval_s,
+                monotonic=monotonic,
             )
-            if meter is not None
-            else None
+            for window in (1, 5, 15)
         )
+
+    def _clear(self) -> None:
+        for gauge in self._gauges:
+            gauge.clear()
 
     def is_enabled(self) -> bool:
         return super().is_enabled() and self.config.host.enabled and self.config.host.load
@@ -61,6 +70,7 @@ class HostLoadCheck(BaseCheck):
         getloadavg = getattr(os, "getloadavg", None)
         if not callable(getloadavg):
             error = "os.getloadavg is unavailable on this platform"
+            self._clear()
             log.warning("check.degraded", check=self.name, error=error)
             return CheckResult(ok=False, error=error)
         try:
@@ -72,6 +82,7 @@ class HostLoadCheck(BaseCheck):
             # Broader than `OSError` on purpose: this is a dynamically resolved
             # callable, and an unpacking or conversion failure must still become
             # a failed run rather than escaping into the scheduler.
+            self._clear()
             log.warning("check.degraded", check=self.name, error=str(exc))
             return CheckResult(ok=False, error=str(exc))
 
@@ -80,12 +91,12 @@ class HostLoadCheck(BaseCheck):
             # poison every downstream aggregate, so fail closed instead.
             if not math.isfinite(value) or value < 0:
                 error = f"implausible load average: {value!r}"
+                self._clear()
                 log.warning("check.degraded", check=self.name, error=error)
                 return CheckResult(ok=False, error=error)
 
-        if self._gauges is not None:
-            for gauge, value in zip(self._gauges, averages, strict=True):
-                gauge.set(value)
+        for gauge, value in zip(self._gauges, averages, strict=True):
+            gauge.record(value)
         return CheckResult(
             ok=True,
             metrics={"load1": averages[0], "load5": averages[1], "load15": averages[2]},

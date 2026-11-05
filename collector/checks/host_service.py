@@ -20,6 +20,9 @@ Three properties this module owes the rest of the collector:
 Emits `sentinel_collector_host_service_active` under `target_id`
 (docs/contracts/METRICS.md, Phase 3 host families): 1 for `active`, 0 for a
 state systemd actually reported, and nothing when the state is undetermined.
+The reading is exported only while current (`collector.checks.fresh_gauge`),
+so an undetermined state ends the series instead of repeating the previous
+value.
 """
 
 from __future__ import annotations
@@ -28,11 +31,14 @@ import asyncio
 import contextlib
 import math
 import sys
+import time
+from collections.abc import Callable
 
 import structlog
 from opentelemetry.metrics import Meter
 
 from collector.checks import BaseCheck, CheckResult, host_windows
+from collector.checks.fresh_gauge import fresh_gauge
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
 from collector.validation import validate_service_name, validate_target_id
@@ -142,29 +148,29 @@ class HostServiceCheck(BaseCheck):
         service_name: str,
         *,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        monotonic: Callable[[], float] = time.monotonic,
         semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
         self.target_id = validate_target_id(target_id)
         self._service_name = validate_service_name(service_name)
         self._timeout_s = _validate_timeout(timeout_s)
-        self._active = (
-            meter.create_gauge(
-                "sentinel_collector_host_service_active",
-                description="1 if the configured systemd unit is active, 0 for a reported "
-                "inactive state",
-                unit="1",
-            )
-            if meter is not None
-            else None
+        self._active = fresh_gauge(
+            meter,
+            "sentinel_collector_host_service_active",
+            description="1 if the configured systemd unit is active, 0 for a reported "
+            "inactive state",
+            unit="1",
+            max_age_s=2 * self.interval_s,
+            attributes={"target_id": self.target_id},
+            monotonic=monotonic,
         )
 
     def is_enabled(self) -> bool:
         return super().is_enabled() and self.config.host.enabled
 
     def _record(self, value: float) -> None:
-        if self._active is not None:
-            self._active.set(value, attributes={"target_id": self.target_id})
+        self._active.record(value)
 
     async def run(self) -> CheckResult:
         labels = {"target_id": self.target_id}
@@ -179,11 +185,13 @@ class HostServiceCheck(BaseCheck):
                 )
                 active = state == host_windows.RUNNING_STATE
             else:
+                self._active.clear()
                 return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires —
             # after `_kill_and_reap()` has already dealt with the child.
+            self._active.clear()
             log.warning(
                 "check.degraded",
                 check=self.name,
