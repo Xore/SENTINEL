@@ -32,6 +32,7 @@ from collector.updater.manifest import ManifestError, key_id, parse_canonical
 from collector.updater.trust_store import TrustStore
 
 NOW = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
+_UID = getattr(os, "getuid", lambda: 0)()
 
 
 pytestmark = pytest.mark.skipif(
@@ -204,7 +205,7 @@ def test_load_config_reads_a_secure_file(tmp_path):
         tmp_path,
         {"base_url": "https://hub.internal:8443/", "allowed_rollback_versions": ["2.3.0"]},
     )
-    config = load_config(path, owner_uid=os.getuid())
+    config = load_config(path, owner_uid=_UID)
     assert config.base_url == "https://hub.internal:8443"
     assert config.allowed_rollback_versions == frozenset({"2.3.0"})
 
@@ -212,13 +213,13 @@ def test_load_config_reads_a_secure_file(tmp_path):
 def test_writable_config_is_refused(tmp_path):
     path = _write_config(tmp_path, {"base_url": "https://hub.internal"}, mode=0o666)
     with pytest.raises(ConfigError):
-        load_config(path, owner_uid=os.getuid())
+        load_config(path, owner_uid=_UID)
 
 
 def test_foreign_owned_config_is_refused(tmp_path):
     path = _write_config(tmp_path, {"base_url": "https://hub.internal"})
     with pytest.raises(ConfigError):
-        load_config(path, owner_uid=os.getuid() + 1)
+        load_config(path, owner_uid=_UID + 1)
 
 
 @pytest.mark.parametrize(

@@ -66,7 +66,7 @@ _LMDB_FILES = ("data.mdb", "lock.mdb")
 
 
 @dataclass(frozen=True)
-class Sample:
+class Sample:  # pylint: disable=too-many-instance-attributes
     time_unix_nano: int
     name: str
     unit: str

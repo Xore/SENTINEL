@@ -590,7 +590,8 @@ async def test_main_opens_the_hot_buffer_under_data_dir(monkeypatch, enrolled_pk
     asyncio.get_running_loop().call_later(0.03, stop_event.set)
     await main(stop_event=stop_event)
 
-    [hot] = seen
+    assert len(seen) == 1
+    hot = seen[0]
     assert hot is not None and hot.path == str(tmp_path / "data" / "hot.lmdb")
     assert "sentinel_collector_hot_buffer_records" in fake_provider.meter.observables
 
