@@ -16,7 +16,9 @@ established, so the check degrades instead of asserting a false negative.
 
 Emits `sentinel_collector_host_process_running` under `target_id`
 (docs/contracts/METRICS.md, Phase 3 host families): 1 when seen, 0 only when
-absence is proven, and nothing when the scan degraded.
+absence is proven, and nothing when the scan degraded. The reading is
+exported only while current (`collector.checks.fresh_gauge`), so a degraded
+scan ends the series instead of repeating the previous value.
 """
 
 from __future__ import annotations
@@ -24,12 +26,15 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
+from collections.abc import Callable
 from typing import NamedTuple
 
 import structlog
 from opentelemetry.metrics import Meter
 
 from collector.checks import BaseCheck, CheckResult, host_windows
+from collector.checks.fresh_gauge import fresh_gauge
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
 from collector.validation import validate_process_name, validate_target_id
@@ -90,28 +95,28 @@ class HostProcessCheck(BaseCheck):
         process_name: str,
         *,
         proc_root: str = DEFAULT_PROC_ROOT,
+        monotonic: Callable[[], float] = time.monotonic,
         semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
         self.target_id = validate_target_id(target_id)
         self._process_name = validate_process_name(process_name)
         self._proc_root = proc_root
-        self._running = (
-            meter.create_gauge(
-                "sentinel_collector_host_process_running",
-                description="1 if the configured process is running, 0 if proven absent",
-                unit="1",
-            )
-            if meter is not None
-            else None
+        self._running = fresh_gauge(
+            meter,
+            "sentinel_collector_host_process_running",
+            description="1 if the configured process is running, 0 if proven absent",
+            unit="1",
+            max_age_s=2 * self.interval_s,
+            attributes={"target_id": self.target_id},
+            monotonic=monotonic,
         )
 
     def is_enabled(self) -> bool:
         return super().is_enabled() and self.config.host.enabled
 
     def _record(self, value: float) -> None:
-        if self._running is not None:
-            self._running.set(value, attributes={"target_id": self.target_id})
+        self._running.record(value)
 
     async def run(self) -> CheckResult:
         labels = {"target_id": self.target_id}
@@ -124,10 +129,12 @@ class HostProcessCheck(BaseCheck):
                 )
                 scan = ProcessScan(found=found, unreadable=unreadable)
             else:
+                self._running.clear()
                 return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires.
+            self._running.clear()
             log.warning(
                 "check.degraded",
                 check=self.name,
@@ -146,6 +153,7 @@ class HostProcessCheck(BaseCheck):
         if scan.unreadable:
             # Not observed, but not proven absent either: emit no
             # `process_running` sample rather than a possibly false zero.
+            self._running.clear()
             log.warning(
                 "check.degraded",
                 check=self.name,

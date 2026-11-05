@@ -131,10 +131,22 @@ scan level remains the independent scheduler eligibility gate.
 
 ## Phase 3 host families
 
-Host vitals for the three-layer fleet view (#31). All are synchronous gauges
-set from a completed measurement; a check that has no real sample — first
-cycle of a delta-based family, a counter reset, an unreadable `/proc` entry,
-an undetermined service state — sets nothing rather than a fabricated zero.
+Host vitals for the three-layer fleet view (#31). All are observable gauges
+that report the latest completed measurement only while it is current. A
+check that has no real sample (first cycle of a delta-based family, a counter
+reset, an unreadable `/proc` entry, an unproven process absence, an
+undetermined service state) exports no point rather than a fabricated zero.
+
+Freshness rule: each series reports its latest real reading only while that
+reading is at most two check intervals old (`interval_s`: 30 s for CPU,
+memory, load and network, 60 s for disk, process and service). A failed or
+degraded run clears that series' reading at once. A reading that ages past
+the limit also stops reporting, so a check that stops running cannot leave its
+last value on the hub as if it were live. The series resumes with the next
+real measurement. Like the Wi-Fi gauges, these are observable rather than
+synchronous: a synchronous OpenTelemetry gauge re-exports its last `set()`
+value on every collection. Every instance of a family (one per disk,
+interface, process or service) reports through one instrument per metric name.
 
 | Metric | Type | Unit | Extra labels | Cardinality |
 |---|---|---|---|---:|
