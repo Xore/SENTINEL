@@ -59,6 +59,9 @@ func TestParseAcceptsCanonicalProbeMetricsAndHistogramProjections(t *testing.T) 
 		"sentinel_collector_spool_replayed_total",
 		"sentinel_collector_spool_replay_failures_total",
 		"sentinel_collector_spool_dropped_total",
+		"sentinel_collector_health_score",
+		"sentinel_collector_health_component_score",
+		"sentinel_collector_certificate_expiry_seconds",
 	}
 	for _, metric := range metrics {
 		t.Run(metric, func(t *testing.T) {

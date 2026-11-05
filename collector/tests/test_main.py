@@ -22,6 +22,7 @@ from collector.checks.net_icmp import IcmpCheck
 from collector.checks.net_latency import LatencyCheck
 from collector.checks.net_tcp import TcpCheck
 from collector.config import load_settings
+from collector.pki.enroll import CERT_FILENAME
 
 
 @pytest.fixture(autouse=True)
@@ -487,7 +488,8 @@ async def test_main_spools_under_data_dir_and_degrades_when_unavailable(
     assert seen_spool == [None]
     assert "spool.unavailable" in out
     assert "collector.shutdown" in out
-    assert not fake_provider.meter.observables
+    assert not [name for name in fake_provider.meter.observables if "_spool_" in name]
+    assert "sentinel_collector_health_score" in fake_provider.meter.observables
 
 
 async def test_main_with_spool_disabled_builds_no_spool(monkeypatch, enrolled_pki_dir, capsys):
@@ -514,3 +516,57 @@ async def test_main_with_spool_disabled_builds_no_spool(monkeypatch, enrolled_pk
 
     assert seen_spool == [None]
     assert "spool.disabled" in capsys.readouterr().out
+
+
+async def test_heartbeat_reports_to_the_health_monitor(settings):
+    beats: list[bool] = []
+    check = main_module._HeartbeatCheck(  # pylint: disable=protected-access
+        settings, None, main_module.structlog.get_logger(), on_beat=lambda: beats.append(True)
+    )
+    await check.run()
+    assert beats == [True]
+
+
+async def test_renewed_certificate_requests_a_restart(monkeypatch, enrolled_pki_dir, capsys):
+    """#34: new credentials need a fresh process, so main() returns the
+    restart exit code once renewal succeeds."""
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    monkeypatch.setenv("BACKEND__URL", "https://localhost:4317")
+    monkeypatch.setattr(main_module, "HEARTBEAT_INTERVAL_S", 0.01)
+    fake_provider = _FakeMeterProvider()
+    monkeypatch.setattr(
+        main_module, "build_meter_provider", lambda settings, **kwargs: fake_provider
+    )
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+
+    async def renews_at_once(settings, *, stop_event, on_renewed):  # pylint: disable=unused-argument
+        await asyncio.sleep(0.02)
+        on_renewed()
+
+    monkeypatch.setattr(main_module, "renewal_loop", renews_at_once)
+
+    code = await asyncio.wait_for(main(), 5)
+
+    assert code == main_module.RESTART_EXIT_CODE == 75
+    out = capsys.readouterr().out
+    assert "collector.restart_for_renewed_certificate" in out
+    assert "collector.shutdown" in out
+
+
+async def test_main_finishes_an_interrupted_certificate_swap(monkeypatch, enrolled_pki_dir):
+    (enrolled_pki_dir / (CERT_FILENAME + ".new")).write_text("not a certificate")
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    fake_provider = _FakeMeterProvider()
+    monkeypatch.setattr(
+        main_module, "build_meter_provider", lambda settings, **kwargs: fake_provider
+    )
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.03, stop_event.set)
+
+    assert await main(stop_event=stop_event) is None
+    assert not list(enrolled_pki_dir.glob("*.new"))

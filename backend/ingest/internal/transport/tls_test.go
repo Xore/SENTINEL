@@ -121,3 +121,36 @@ func writePEM(t *testing.T, path, blockType string, bytes []byte) {
 		t.Fatal(err)
 	}
 }
+
+func TestPublicServerTLSConfigVerifiesClientCertificatesIfGiven(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	certFile, keyFile, caFile := writeTestCAAndServerCertificate(t, directory)
+
+	config, err := PublicServerTLSConfig(certFile, keyFile, caFile)
+	if err != nil {
+		t.Fatalf("PublicServerTLSConfig() error = %v", err)
+	}
+	if config.MinVersion != 0x0304 {
+		t.Fatalf("MinVersion = %#x, want TLS 1.3", config.MinVersion)
+	}
+	if config.ClientAuth != 3 { // tls.VerifyClientCertIfGiven.
+		t.Fatalf("ClientAuth = %v, want VerifyClientCertIfGiven", config.ClientAuth)
+	}
+	if config.ClientCAs == nil {
+		t.Fatal("ClientCAs must be set so presented certificates are verified")
+	}
+}
+
+func TestPublicServerTLSConfigRejectsInvalidCA(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	certFile, keyFile, _ := writeTestCAAndServerCertificate(t, directory)
+	caFile := filepath.Join(directory, "invalid-ca.pem")
+	if err := os.WriteFile(caFile, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PublicServerTLSConfig(certFile, keyFile, caFile); err == nil {
+		t.Fatal("PublicServerTLSConfig() accepted an invalid CA")
+	}
+}

@@ -20,7 +20,7 @@ import contextlib
 import heapq
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import structlog
@@ -188,6 +188,7 @@ async def run_scheduler(
     check_timeout_s: float = DEFAULT_CHECK_TIMEOUT_S,
     stop_event: asyncio.Event | None = None,
     meter: Meter | None = None,
+    on_cycle: Callable[[float], None] | None = None,
 ) -> None:
     """Main scheduler loop.
 
@@ -202,7 +203,8 @@ async def run_scheduler(
     in-flight batch also races against `stop_event` so shutdown doesn't wait
     out a hanging check (see `_run_batch_or_stop`). `meter` (`None` in most
     unit tests) emits the canonical run/duration telemetry from
-    `docs/contracts/METRICS.md`.
+    `docs/contracts/METRICS.md`. `on_cycle`, if given, receives every
+    cycle's elapsed seconds (the health score's overrun signal).
     """
     if not math.isfinite(check_timeout_s) or check_timeout_s <= 0:
         raise ValueError(f"check_timeout_s must be positive and finite, got {check_timeout_s!r}")
@@ -239,6 +241,8 @@ async def run_scheduler(
         elapsed = time.monotonic() - cycle_start
         sleep_for = max(0.0, cycle_s - elapsed)
         metrics.record_cycle(elapsed)
+        if on_cycle is not None:
+            on_cycle(elapsed)
         log.debug("scheduler.cycle", checks_run=len(due), elapsed_ms=round(elapsed * 1000, 1))
 
         if stop_event is None:

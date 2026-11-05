@@ -19,3 +19,4 @@ than rewriting its outcome. Implementation must follow accepted ADRs unless an o
 | [0011](0011-direct-probe-backend-routing.md) | Direct probe-to-backend routing | Accepted |
 | [0012](0012-collector-reference-hardware.md) | Collector reference hardware baseline (Pi 5 minimum) | Accepted |
 | [0013](0013-tanstack-dashboard.md) | TanStack (Router, Query, Table) static SPA for the dashboards | Accepted |
+| [0014](0014-collector-certificate-renewal.md) | Collector certificate renewal over mTLS with a previous-serial retry fallback | Accepted |

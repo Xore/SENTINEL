@@ -505,11 +505,112 @@ jobs:
             exit 1
           fi
 
+      - name: Collector renews its certificate over mTLS (#34)
+        shell: bash
+        env:
+          SSL_CERT_FILE: ${{ runner.temp }}/sentinel-dev-ca.crt
+          BACKEND__PKI_DIR: ${{ runner.temp }}/dev-node-1-pki
+          PYTHONPATH: ${{ github.workspace }}
+          DATA_DIR: ${{ runner.temp }}/collector-data
+        run: |
+          set -euo pipefail
+          old_pki="${RUNNER_TEMP}/dev-node-1-pki-before-renewal"
+          renew_log="${RUNNER_TEMP}/collector-renewed.log"
+          heartbeat_result="${RUNNER_TEMP}/vm-renewed-heartbeat.json"
+          rm -rf "${old_pki}"
+          cp -a "${BACKEND__PKI_DIR}" "${old_pki}"
+
+          # Force one renewal now (the 90-day leaf is far outside the window).
+          python - <<'PY'
+          import asyncio
+          from pathlib import Path
+
+          from cryptography import x509
+
+          from collector.config import load_settings
+          from collector.pki.renew import renew_once
+
+          settings = load_settings()
+          cert = Path(settings.backend.pki_dir) / "collector.crt"
+          before = x509.load_pem_x509_certificate(cert.read_bytes()).serial_number
+          asyncio.run(renew_once(settings))
+          after = x509.load_pem_x509_certificate(cert.read_bytes()).serial_number
+          if after == before:
+              raise SystemExit("renewal did not replace the certificate")
+          print(f"renewed: serial {before:x} -> {after:x}")
+          PY
+          renewed_at="$(date -u +%s)"
+
+          # The old certificate must no longer be accepted by ingest.
+          python - "${old_pki}" <<'PY'
+          import sys
+
+          import grpc
+          from opentelemetry.proto.collector.metrics.v1 import metrics_service_pb2
+          from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2_grpc import (
+              MetricsServiceStub,
+          )
+          from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
+          from opentelemetry.proto.metrics.v1.metrics_pb2 import ResourceMetrics
+          from opentelemetry.proto.resource.v1.resource_pb2 import Resource
+
+          from collector.transport.mtls import load_channel_credentials
+
+          def attr(key, value):
+              return KeyValue(key=key, value=AnyValue(string_value=value))
+
+          request = metrics_service_pb2.ExportMetricsServiceRequest(
+              resource_metrics=[
+                  ResourceMetrics(
+                      resource=Resource(
+                          attributes=[
+                              attr("service.name", "sentinel-collector"),
+                              attr("site_id", "site-a"),
+                              attr("collector_id", "dev-node-1"),
+                          ]
+                      )
+                  )
+              ]
+          )
+          channel = grpc.secure_channel("localhost:4317", load_channel_credentials(sys.argv[1]))
+          try:
+              MetricsServiceStub(channel).Export(request, timeout=10)
+          except grpc.RpcError as exc:
+              if exc.code() != grpc.StatusCode.PERMISSION_DENIED:
+                  raise SystemExit(f"old certificate: expected PERMISSION_DENIED, got {exc.code()}")
+              print("old certificate rejected by ingest: PERMISSION_DENIED")
+          else:
+              raise SystemExit("ingest still accepts the replaced certificate")
+          finally:
+              channel.close()
+          PY
+
+          # A collector on the renewed certificate keeps exporting.
+          python -m collector >"${renew_log}" 2>&1 &
+          collector_pid=$!
+          trap 'kill -TERM "${collector_pid}" 2>/dev/null || true; wait "${collector_pid}" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 60); do
+            curl --fail --silent --show-error --get \
+              --data-urlencode \
+              'match[]=sentinel_collector_heartbeat_total{collector_id="dev-node-1",site_id="site-a"}' \
+              --data-urlencode "start=${renewed_at}" \
+              --output "${heartbeat_result}" \
+              http://localhost:8428/api/v1/export || true
+            if test -s "${heartbeat_result}"; then
+              echo "heartbeat accepted on the renewed certificate"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "no heartbeat arrived on the renewed certificate"
+          cat "${renew_log}"
+          exit 1
+
       - name: Diagnostics and cleanup
         if: always()
         shell: bash
         run: |
-          for log in collector collector-outage collector-replay; do
+          for log in collector collector-outage collector-replay collector-renewed; do
             test ! -f "${RUNNER_TEMP}/${log}.log" || cat "${RUNNER_TEMP}/${log}.log"
           done
           docker compose ps --all || true

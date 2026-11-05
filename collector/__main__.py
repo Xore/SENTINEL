@@ -8,6 +8,9 @@ import asyncio
 import logging
 import signal
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 import structlog
 from opentelemetry.metrics import Meter
@@ -27,7 +30,14 @@ from collector.checks.net_latency import LatencyCheck
 from collector.checks.net_tcp import TcpCheck
 from collector.config import CollectorSettings, ConfigError, install_sighup_reload, load_settings
 from collector.health.loop_watchdog import loop_latency_watchdog
+from collector.health.score import HealthMonitor
 from collector.pki.enroll import ensure_enrolled
+from collector.pki.renew import (
+    RESTART_EXIT_CODE,
+    recover_pending,
+    renewal_loop,
+    seconds_remaining,
+)
 from collector.scheduler import run_scheduler
 from collector.transport.otlp import (
     build_meter_provider,
@@ -35,10 +45,18 @@ from collector.transport.otlp import (
     get_meter,
     shutdown_meter_provider,
 )
-from collector.transport.spool import MetricSpool, Replayer, ReplayPolicy, open_spool_queue
+from collector.transport.spool import (
+    GrpcSender,
+    MetricSpool,
+    Replayer,
+    ReplayPolicy,
+    open_spool_queue,
+)
 from collector.utils import thread_pool
 
 HEARTBEAT_INTERVAL_S = 30.0
+# run_scheduler's default cycle; the health score measures overruns against it.
+SCHEDULER_CYCLE_S = 30.0
 
 
 class _HeartbeatCheck(BaseCheck):
@@ -59,8 +77,10 @@ class _HeartbeatCheck(BaseCheck):
         log: structlog.BoundLogger,
         *,
         semaphore: asyncio.Semaphore | None = None,
+        on_beat: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
+        self._on_beat = on_beat
         # Read at construction time (not a class-body assignment) so tests
         # can monkeypatch the module-level HEARTBEAT_INTERVAL_S before main()
         # builds this check.
@@ -90,6 +110,8 @@ class _HeartbeatCheck(BaseCheck):
             self._counter.add(1)
         if self._legacy_counter is not None:
             self._legacy_counter.add(1)
+        if self._on_beat is not None:
+            self._on_beat()
         self._log.info("collector.heartbeat")
         return CheckResult(ok=True)
 
@@ -193,10 +215,13 @@ def _build_checks(
     log: structlog.BoundLogger,
     *,
     semaphore: asyncio.Semaphore | None,
+    on_heartbeat: Callable[[], None] | None = None,
 ) -> list[BaseCheck]:
     """One check per target in each enabled probe family, the enabled host
     checks, plus heartbeat."""
-    checks: list[BaseCheck] = [_HeartbeatCheck(settings, meter, log, semaphore=semaphore)]
+    checks: list[BaseCheck] = [
+        _HeartbeatCheck(settings, meter, log, semaphore=semaphore, on_beat=on_heartbeat)
+    ]
 
     if settings.icmp.enabled:
         for icmp_target in settings.icmp.targets:
@@ -282,7 +307,53 @@ def _replay_policy(settings: CollectorSettings) -> ReplayPolicy:
     )
 
 
-async def main(*, stop_event: asyncio.Event | None = None) -> None:
+@dataclass
+class _Export:
+    """The export pipeline: provider, optional durable spool and its replayer."""
+
+    provider: Any
+    meter: Meter
+    spool: MetricSpool | None = None
+    sender: GrpcSender | None = None
+    replayer: Replayer | None = None
+
+    @classmethod
+    async def open(cls, settings: CollectorSettings, log: structlog.BoundLogger) -> _Export:
+        spool = await _open_spool(settings, log)
+        provider = build_meter_provider(settings, spool=spool)
+        export = cls(provider=provider, meter=get_meter(provider), spool=spool)
+        if spool is not None:
+            spool.register_metrics(export.meter)
+            export.sender = build_replay_sender(settings)
+            export.replayer = Replayer(spool, export.sender, _replay_policy(settings))
+        return export
+
+    async def close(self) -> None:
+        # The provider's final flush may still spool, so the spool closes last.
+        shutdown_meter_provider(self.provider)
+        if self.replayer is not None:
+            await asyncio.to_thread(self.replayer.close)
+        if self.sender is not None:
+            self.sender.close()
+        if self.spool is not None:
+            await asyncio.to_thread(self.spool.queue.close)
+
+
+def _health_monitor(settings: CollectorSettings, spool: MetricSpool | None) -> HealthMonitor:
+    pki_dir = settings.backend.pki_dir
+    return HealthMonitor(
+        heartbeat_interval_s=HEARTBEAT_INTERVAL_S,
+        cycle_s=SCHEDULER_CYCLE_S,
+        renew_before_s=settings.backend.renew_before_days * 24 * 60 * 60,
+        certificate_remaining_s=lambda: seconds_remaining(pki_dir),
+        spool_oldest_age_s=spool.oldest_age_s if spool is not None else None,
+        spool_max_age_s=settings.spool.max_age_s,
+    )
+
+
+async def main(*, stop_event: asyncio.Event | None = None) -> int | None:
+    """Run until stopped. Returns `RESTART_EXIT_CODE` when a renewed
+    certificate needs a fresh process to load it, else `None`."""
     try:
         settings = load_settings()
     except ConfigError as exc:
@@ -294,54 +365,69 @@ async def main(*, stop_event: asyncio.Event | None = None) -> None:
 
     install_sighup_reload(lambda s: log.info("config.reloaded", scan_level_max=s.scan_level_max))
 
+    # Finish or discard a certificate swap a crash interrupted, before
+    # anything reads the PKI directory.
+    await asyncio.to_thread(recover_pending, settings.backend.pki_dir)
     log.info("pki.enroll.starting")
     await ensure_enrolled(settings)
 
-    spool = await _open_spool(settings, log)
-    provider = build_meter_provider(settings, spool=spool)
-    meter = get_meter(provider)
-    replayer: Replayer | None = None
-    sender = None
-    if spool is not None:
-        spool.register_metrics(meter)
-        sender = build_replay_sender(settings)
-        replayer = Replayer(spool, sender, _replay_policy(settings))
-
+    export = await _Export.open(settings, log)
+    meter = export.meter
     thread_pool.configure(settings.cpu_pool_workers)
 
+    health = _health_monitor(settings, export.spool)
+    health.register_metrics(meter)
+
     semaphore = asyncio.Semaphore(settings.max_concurrent_probes)
-    checks = _build_checks(settings, meter, log, semaphore=semaphore)
+    checks = _build_checks(
+        settings, meter, log, semaphore=semaphore, on_heartbeat=health.mark_heartbeat
+    )
 
     if stop_event is None:
         stop_event = asyncio.Event()
     _install_shutdown_signals(stop_event)
+    stop = stop_event
+    restart_requested = False
+
+    def _on_renewed() -> None:
+        nonlocal restart_requested
+        restart_requested = True
+        stop.set()
 
     log.info("collector.started", heartbeat_interval_s=HEARTBEAT_INTERVAL_S)
     try:
         async with asyncio.TaskGroup() as tg:
             tg.create_task(
-                run_scheduler(checks, stop_event=stop_event, meter=meter), name="scheduler"
+                run_scheduler(
+                    checks,
+                    cycle_s=SCHEDULER_CYCLE_S,
+                    stop_event=stop_event,
+                    meter=meter,
+                    on_cycle=health.record_cycle,
+                ),
+                name="scheduler",
+            )
+            tg.create_task(
+                renewal_loop(settings, stop_event=stop_event, on_renewed=_on_renewed),
+                name="pki_renewal",
             )
             tg.create_task(loop_latency_watchdog(stop_event=stop_event), name="loop_watchdog")
-            if replayer is not None:
-                tg.create_task(replayer.run(stop_event=stop_event), name="spool_replay")
+            if export.replayer is not None:
+                tg.create_task(export.replayer.run(stop_event=stop_event), name="spool_replay")
     finally:
         await _close_checks(checks, log)
-        # The provider's final flush may still spool, so the spool closes last.
-        shutdown_meter_provider(provider)
-        if replayer is not None:
-            await asyncio.to_thread(replayer.close)
-        if sender is not None:
-            sender.close()
-        if spool is not None:
-            await asyncio.to_thread(spool.queue.close)
+        await export.close()
         thread_pool.shutdown()
         log.info("collector.shutdown")
+    if restart_requested:
+        log.info("collector.restart_for_renewed_certificate", exit_code=RESTART_EXIT_CODE)
+        return RESTART_EXIT_CODE
+    return None
 
 
 if __name__ == "__main__":
     _install_uvloop()
     try:
-        asyncio.run(main())
+        sys.exit(asyncio.run(main()) or 0)
     except KeyboardInterrupt:
         pass

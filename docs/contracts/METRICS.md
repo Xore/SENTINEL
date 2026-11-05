@@ -29,7 +29,8 @@ Ingest rejects missing or identity-conflicting attributes.
 
 Allowed common labels are enumerated values or controlled identifiers:
 `target_id`, `interface`, `check`, `metric_group`, `state`, `protocol`,
-`record_type`, `site_id`, and `collector_id`. `record_type` is restricted to
+`record_type`, `site_id`, and `collector_id`, plus the family-specific
+enums `reason` and `component` documented beside their families. `record_type` is restricted to
 the configured DNS allow-list; it is never arbitrary response data.
 
 Forbidden labels include:
@@ -188,6 +189,42 @@ Bounds and policy (`spool:` section, `SPOOL__*` env vars):
   exports live only; `enabled: false` does the same deliberately.
 - Logs name event IDs, counts and gRPC status-code names only, never payload
   bytes or server error text.
+
+## Phase 5 health and certificate families
+
+The collector's self-assessed health (#34). All three are observable gauges
+computed on the SDK's collection thread, so a wedged event loop still
+reports a falling score instead of going silent.
+
+| Metric | Type | Unit | Extra labels | Cardinality |
+|---|---|---|---|---:|
+| `sentinel_collector_health_score` | gauge | `1` | none | 1/collector |
+| `sentinel_collector_health_component_score` | gauge | `1` | `component` enum | <= 4/collector |
+| `sentinel_collector_certificate_expiry_seconds` | gauge | seconds | none | 1/collector |
+
+`component` is a fixed enum. Each component maps one signal onto 0-1
+(1 = healthy):
+
+- `heartbeat`: time since the scheduler last ran the heartbeat check.
+  1 up to 2 heartbeat intervals, falling linearly to 0 at 10 intervals.
+- `cycle`: 1 minus the share of the last 20 scheduler cycles that overran
+  the cycle period.
+- `export`: age of the oldest spooled export. 1 below 5 minutes, falling
+  linearly to 0 at `spool.max_age_s`. Absent when the spool is disabled or
+  unreadable.
+- `certificate`: time left on the mTLS leaf, as a fraction of the renewal
+  window (`backend.renew_before_days`). 1 outside the window, 0 at expiry
+  or when no certificate is readable.
+
+`health_score` is the minimum of the components present, so one failing
+signal makes the collector unhealthy and the component gauge says which.
+eBPF capture is not part of the collector yet; it will join as a further
+`component` value when it is.
+
+`certificate_expiry_seconds` is negative once the certificate has expired
+and is not reported when no certificate can be read. Renewal (ADR 0014)
+starts when it falls below `renew_before_days` (default 14 days); a
+renewed collector restarts itself to load the new credentials.
 
 ## Site API query catalogue
 

@@ -167,6 +167,13 @@ class MetricSpool:
         self.counters.add("enqueued")
         return True
 
+    def oldest_age_s(self) -> float:
+        """Age of the oldest spooled export in seconds; 0 when empty."""
+        oldest = self.queue.oldest_created_at()
+        if oldest is None:
+            return 0.0
+        return max(0.0, (self._clock() - oldest).total_seconds())
+
     def register_metrics(self, meter: Meter) -> None:
         """Expose the Phase 4 spool families as observable instruments. Their
         callbacks run on the SDK's collection thread, not the event loop."""
@@ -179,12 +186,6 @@ class MetricSpool:
                     return []
 
             return callback
-
-        def _oldest_age() -> float:
-            oldest = self.queue.oldest_created_at()
-            if oldest is None:
-                return 0.0
-            return max(0.0, (self._clock() - oldest).total_seconds())
 
         def _counter(name: str) -> Callable[[CallbackOptions], Iterable[Observation]]:
             def callback(_options: CallbackOptions) -> Iterable[Observation]:
@@ -209,7 +210,7 @@ class MetricSpool:
         )
         meter.create_observable_gauge(
             "sentinel_collector_spool_oldest_age_seconds",
-            callbacks=[_gauge(_oldest_age)],
+            callbacks=[_gauge(self.oldest_age_s)],
             description="Age of the oldest spooled export (0 when empty)",
             unit="s",
         )

@@ -134,6 +134,17 @@ class BackendConfig(BaseModel):
     retry_backoff_s: float = Field(default=2.0, gt=0)
     enroll_url: str = "https://hub.internal:8443/api/pki/enroll"
     bootstrap_token: str | None = None
+    # Certificate renewal (#34, ADR 0014). `renew_url` defaults to the
+    # enroll URL with its last path segment replaced by `renew`.
+    renew_url: str | None = None
+    renew_before_days: float = Field(default=14.0, gt=0, le=60)
+    renew_check_interval_s: float = Field(default=6 * 60 * 60, gt=0)
+
+    def effective_renew_url(self) -> str:
+        if self.renew_url:
+            return self.renew_url
+        base, _, _last = self.enroll_url.rstrip("/").rpartition("/")
+        return f"{base}/renew"
 
 
 class WifiConfig(BaseModel):
