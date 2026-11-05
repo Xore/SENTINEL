@@ -6,20 +6,22 @@ already-computed kernel average, not a blocking file/subprocess call.
 Python builds (`AttributeError`) and can raise `OSError` if the load average
 is otherwise unobtainable, both handled as a normal failed run.
 
-Standalone in this claim: not yet registered by `collector/__main__.py` and
-does not create any OTel instrument. Registration and metric emission are a
-later, separately reviewed claim (see the S3-01B forward package in
-docs/guides/AGENT-COORDINATION.md).
+Emits `sentinel_collector_host_load1`, `_load5` and `_load15`
+(docs/contracts/METRICS.md, Phase 3 host families) only for a plausible
+reading.
 """
 
 from __future__ import annotations
 
+import asyncio
 import math
 import os
 
 import structlog
+from opentelemetry.metrics import Meter
 
 from collector.checks import BaseCheck, CheckResult
+from collector.config import CollectorSettings
 
 log = structlog.get_logger()
 
@@ -30,6 +32,30 @@ class HostLoadCheck(BaseCheck):
     name = "host_load"
     scan_level = 1
     interval_s = 30.0
+
+    def __init__(
+        self,
+        config: CollectorSettings,
+        meter: Meter | None,
+        *,
+        semaphore: asyncio.Semaphore | None = None,
+    ) -> None:
+        super().__init__(config, meter, semaphore=semaphore)
+        self._gauges = (
+            tuple(
+                meter.create_gauge(
+                    f"sentinel_collector_host_load{window}",
+                    description=f"{window}-minute system load average",
+                    unit="1",
+                )
+                for window in (1, 5, 15)
+            )
+            if meter is not None
+            else None
+        )
+
+    def is_enabled(self) -> bool:
+        return super().is_enabled() and self.config.host.enabled and self.config.host.load
 
     async def run(self) -> CheckResult:
         getloadavg = getattr(os, "getloadavg", None)
@@ -57,6 +83,9 @@ class HostLoadCheck(BaseCheck):
                 log.warning("check.degraded", check=self.name, error=error)
                 return CheckResult(ok=False, error=error)
 
+        if self._gauges is not None:
+            for gauge, value in zip(self._gauges, averages, strict=True):
+                gauge.set(value)
         return CheckResult(
             ok=True,
             metrics={"load1": averages[0], "load5": averages[1], "load15": averages[2]},

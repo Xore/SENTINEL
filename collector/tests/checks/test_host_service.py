@@ -7,10 +7,10 @@ import asyncio
 import pytest
 from collector.checks.host_service import (
     KNOWN_INACTIVE_STATES,
-    MAX_UNIT_NAME_LEN,
     HostServiceCheck,
     _query_service_state,
 )
+from collector.validation import MAX_UNIT_NAME_LEN
 
 
 class _FakeProcess:
@@ -350,13 +350,13 @@ class TestHostServiceCheck:
         assert process.waited is True
 
     async def test_unsupported_platform_reports_failure(self, settings, monkeypatch):
-        monkeypatch.setattr("collector.checks.host_service.sys.platform", "win32")
+        monkeypatch.setattr("collector.checks.host_service.sys.platform", "darwin")
         check = _check(settings)
 
         result = await check.run()
 
         assert result.ok is False
-        assert "win32" in result.error
+        assert "darwin" in result.error
 
     def test_semaphore_stored(self, settings):
         sem = asyncio.Semaphore(3)

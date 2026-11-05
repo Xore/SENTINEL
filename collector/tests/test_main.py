@@ -9,12 +9,28 @@ import pytest
 import collector.__main__ as main_module
 from collector.__main__ import main
 from collector.checks import BaseCheck, CheckResult
+from collector.checks.host_cpu import HostCpuCheck
+from collector.checks.host_disk import HostDiskCheck
+from collector.checks.host_load import HostLoadCheck
+from collector.checks.host_memory import HostMemoryCheck
+from collector.checks.host_network import HostNetworkCheck
+from collector.checks.host_process import HostProcessCheck
+from collector.checks.host_service import HostServiceCheck
 from collector.checks.net_dns import DnsCheck
 from collector.checks.net_http import HttpCheck
 from collector.checks.net_icmp import IcmpCheck
 from collector.checks.net_latency import LatencyCheck
+from collector.checks.net_mtr import MtrCheck
 from collector.checks.net_tcp import TcpCheck
+from collector.checks.net_wifi import WifiCheck
 from collector.config import load_settings
+from collector.pki.enroll import CERT_FILENAME
+
+
+@pytest.fixture(autouse=True)
+def _spool_in_tmp(monkeypatch, tmp_path):
+    """main() opens the durable spool under DATA_DIR; keep it in tmp_path."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
 
 
 async def test_missing_collector_id_exits_with_code_1():
@@ -41,10 +57,33 @@ class _FakeHistogram:
         self.values.append(amount)
 
 
+class _FakeGauge:
+    def __init__(self):
+        self.values: list[float] = []
+
+    def set(self, amount, attributes=None):  # pylint: disable=unused-argument
+        self.values.append(amount)
+
+
 class _FakeMeter:
     def __init__(self):
         self.counters: dict[str, _FakeCounter] = {}
         self.histograms: dict[str, _FakeHistogram] = {}
+        self.gauges: dict[str, _FakeGauge] = {}
+        self.observables: dict[str, list] = {}
+
+    # The spool (issue #32) registers observable instruments.
+    # pylint: disable-next=unused-argument
+    def create_observable_gauge(self, name, callbacks=None, description=None, unit=None):
+        self.observables[name] = list(callbacks or [])
+
+    # pylint: disable-next=unused-argument
+    def create_observable_counter(self, name, callbacks=None, description=None, unit=None):
+        self.observables[name] = list(callbacks or [])
+
+    # Host checks (issue #31) create synchronous gauges at construction.
+    def create_gauge(self, name, description=None, unit=None):  # pylint: disable=unused-argument
+        return self.gauges.setdefault(name, _FakeGauge())
 
     # description/unit are unused for the same duck-typing reason as above.
     def create_counter(self, name, description=None, unit=None):  # pylint: disable=unused-argument
@@ -83,14 +122,27 @@ async def test_wires_up_and_emits_heartbeat(monkeypatch, enrolled_pki_dir, capsy
     # runs the scheduler, and shuts down — not OTLP wire behaviour.
     fake_provider = _FakeMeterProvider()
     shutdown_calls = []
-    monkeypatch.setattr(main_module, "build_meter_provider", lambda settings: fake_provider)
+    monkeypatch.setattr(
+        main_module, "build_meter_provider", lambda settings, **kwargs: fake_provider
+    )
     monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
     monkeypatch.setattr(main_module, "shutdown_meter_provider", shutdown_calls.append)
 
     stop_event = asyncio.Event()
-    asyncio.get_running_loop().call_later(0.05, stop_event.set)
 
-    await main(stop_event=stop_event)
+    async def stop_after_first_heartbeat() -> None:
+        # Stop on the event under test, not a fixed timer: start-up (spool,
+        # LMDB hot buffer) is far slower on a Windows runner than on Linux.
+        for _ in range(1000):
+            counter = fake_provider.meter.counters.get("sentinel_collector_heartbeat_total")
+            if counter is not None and counter.value >= 1:
+                break
+            await asyncio.sleep(0.01)
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_after_first_heartbeat())
+    await asyncio.wait_for(main(stop_event=stop_event), 30)
+    await stopper
     await asyncio.sleep(0.01)  # let the last fire-and-forget heartbeat land
 
     out = capsys.readouterr().out
@@ -98,6 +150,8 @@ async def test_wires_up_and_emits_heartbeat(monkeypatch, enrolled_pki_dir, capsy
     assert "collector.heartbeat" in out
     assert "collector.shutdown" in out
     assert shutdown_calls == [fake_provider]
+    assert "spool.opened" in out
+    assert "sentinel_collector_spool_records" in fake_provider.meter.observables
     # Canonical name (docs/contracts/METRICS.md) and the temporary Phase 1
     # compatibility alias must both increment on every heartbeat cycle.
     assert fake_provider.meter.counters["sentinel_collector_heartbeat_total"].value >= 1
@@ -123,19 +177,33 @@ async def test_broken_check_is_contained_and_shutdown_still_runs(
 
     fake_provider = _FakeMeterProvider()
     shutdown_calls = []
-    monkeypatch.setattr(main_module, "build_meter_provider", lambda settings: fake_provider)
+    monkeypatch.setattr(
+        main_module, "build_meter_provider", lambda settings, **kwargs: fake_provider
+    )
     monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
     monkeypatch.setattr(main_module, "shutdown_meter_provider", shutdown_calls.append)
 
+    ran = asyncio.Event()
+
     class _BrokenHeartbeat(main_module._HeartbeatCheck):  # pylint: disable=protected-access
         async def run(self):
+            ran.set()
             raise RuntimeError("boom")
 
     monkeypatch.setattr(main_module, "_HeartbeatCheck", _BrokenHeartbeat)
 
     stop_event = asyncio.Event()
-    asyncio.get_running_loop().call_later(0.05, stop_event.set)
-    await main(stop_event=stop_event)  # must not raise
+
+    async def stop_after_the_broken_run() -> None:
+        # Stop on the event under test, not a fixed timer (slow Windows
+        # start-up; see test_wires_up_and_emits_heartbeat).
+        await asyncio.wait_for(ran.wait(), 30)
+        await asyncio.sleep(0.05)  # let the scheduler log the contained failure
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_after_the_broken_run())
+    await asyncio.wait_for(main(stop_event=stop_event), 40)  # must not raise
+    await stopper
 
     assert shutdown_calls == [fake_provider]
     out = capsys.readouterr().out
@@ -187,7 +255,9 @@ async def test_main_closes_heartbeat_check_on_shutdown(monkeypatch, enrolled_pki
     monkeypatch.setattr(main_module, "HEARTBEAT_INTERVAL_S", 0.01)
 
     fake_provider = _FakeMeterProvider()
-    monkeypatch.setattr(main_module, "build_meter_provider", lambda settings: fake_provider)
+    monkeypatch.setattr(
+        main_module, "build_meter_provider", lambda settings, **kwargs: fake_provider
+    )
     monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
     monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
 
@@ -215,7 +285,20 @@ class TestBuildChecks:
     gates whether it actually runs; construction itself is unconditional.
     """
 
-    def test_no_targets_configured_returns_only_heartbeat(self, settings):
+    def test_no_targets_configured_returns_heartbeat_and_default_host_checks(self, settings):
+        checks = main_module._build_checks(  # pylint: disable=protected-access
+            settings, meter=None, log=main_module.structlog.get_logger(), semaphore=None
+        )
+        assert [type(c) for c in checks] == [
+            main_module._HeartbeatCheck,  # pylint: disable=protected-access
+            HostCpuCheck,
+            HostMemoryCheck,
+            HostLoadCheck,
+            HostDiskCheck,
+        ]
+
+    def test_host_disabled_returns_only_heartbeat(self):
+        settings = load_settings(collector_id="c", host={"enabled": False})
         checks = main_module._build_checks(  # pylint: disable=protected-access
             settings, meter=None, log=main_module.structlog.get_logger(), semaphore=None
         )
@@ -233,6 +316,7 @@ class TestBuildChecks:
                 "enabled": True,
                 "targets": [{"target_id": "lat-1", "host": "10.0.0.1"}],
             },
+            host={"enabled": False},
         )
         checks = main_module._build_checks(  # pylint: disable=protected-access
             settings, meter=None, log=main_module.structlog.get_logger(), semaphore=None
@@ -296,6 +380,7 @@ class TestBuildChecks:
     def test_disabled_family_does_not_construct_checks(self, family, target):
         settings = load_settings(
             collector_id="c",
+            host={"enabled": False},
             **{family: {"enabled": False, "targets": [target]}},
         )
         checks = main_module._build_checks(  # pylint: disable=protected-access
@@ -315,3 +400,267 @@ class TestBuildChecks:
         )
 
         assert not any(isinstance(check, LatencyCheck) for check in checks)
+
+
+class TestBuildHostChecks:
+    """Issue #31: host-check registration. A disabled sub-family or an empty
+    list constructs nothing; every configured entry gets exactly one check."""
+
+    @staticmethod
+    def _build(**host):
+        settings = load_settings(collector_id="c", host=host)
+        return main_module._build_host_checks(  # pylint: disable=protected-access
+            settings, meter=None, semaphore=None
+        )
+
+    def test_every_sub_family_constructs_one_check_per_entry(self):
+        checks = self._build(
+            disks=[{"target_id": "root", "path": "/"}, {"target_id": "data", "path": "/srv"}],
+            interfaces=["eth0", "wlan0"],
+            processes=[{"target_id": "sshd", "process_name": "sshd"}],
+            services=[{"target_id": "collector", "service_name": "sentinel-collector"}],
+        )
+        counts: dict[type, int] = {}
+        for check in checks:
+            counts[type(check)] = counts.get(type(check), 0) + 1
+        assert counts == {
+            HostCpuCheck: 1,
+            HostMemoryCheck: 1,
+            HostLoadCheck: 1,
+            HostDiskCheck: 2,
+            HostNetworkCheck: 2,
+            HostProcessCheck: 1,
+            HostServiceCheck: 1,
+        }
+        disks = [c for c in checks if isinstance(c, HostDiskCheck)]
+        assert {(c.target_id, c.path) for c in disks} == {("root", "/"), ("data", "/srv")}
+
+    def test_disabled_scalar_families_are_not_constructed(self):
+        checks = self._build(cpu=False, memory=False, load=False, disks=[])
+        assert not checks
+
+    def test_family_switch_off_constructs_nothing(self):
+        checks = self._build(
+            enabled=False,
+            interfaces=["eth0"],
+            processes=[{"target_id": "sshd", "process_name": "sshd"}],
+        )
+        assert not checks
+
+    def test_service_timeout_is_passed_through(self):
+        checks = self._build(
+            services=[{"target_id": "collector", "service_name": "sentinel-collector"}],
+            service_timeout_s=2.5,
+        )
+        service = next(c for c in checks if isinstance(c, HostServiceCheck))
+        assert service._timeout_s == 2.5  # pylint: disable=protected-access
+
+    def test_instruments_are_created_once_at_construction(self):
+        meter = _FakeMeter()
+        settings = load_settings(collector_id="c", host={"interfaces": ["eth0"]})
+        main_module._build_host_checks(  # pylint: disable=protected-access
+            settings, meter=meter, semaphore=None
+        )
+        assert set(meter.gauges) == {
+            "sentinel_collector_host_cpu_utilization_ratio",
+            "sentinel_collector_host_memory_used_ratio",
+            "sentinel_collector_host_load1",
+            "sentinel_collector_host_load5",
+            "sentinel_collector_host_load15",
+            "sentinel_collector_host_disk_used_ratio",
+            "sentinel_collector_host_network_receive_bytes_per_second",
+            "sentinel_collector_host_network_transmit_bytes_per_second",
+        }
+
+    def test_disabled_family_creates_no_instruments(self):
+        meter = _FakeMeter()
+        settings = load_settings(collector_id="c", host={"enabled": False})
+        main_module._build_host_checks(  # pylint: disable=protected-access
+            settings, meter=meter, semaphore=None
+        )
+        assert not meter.gauges
+
+
+async def test_main_spools_under_data_dir_and_degrades_when_unavailable(
+    monkeypatch, enrolled_pki_dir, tmp_path, capsys
+):
+    """#32: the spool lives under DATA_DIR; when it cannot be opened the
+    collector logs it and runs live-only instead of failing."""
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    monkeypatch.setenv("BACKEND__URL", "https://localhost:4317")
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    monkeypatch.setenv("SPOOL__PATH", str(blocker / "spool.sqlite3"))
+    monkeypatch.setattr(main_module, "HEARTBEAT_INTERVAL_S", 0.01)
+
+    seen_spool = []
+    fake_provider = _FakeMeterProvider()
+
+    def _build(settings, *, spool=None, hot=None):  # pylint: disable=unused-argument
+        seen_spool.append(spool)
+        return fake_provider
+
+    monkeypatch.setattr(main_module, "build_meter_provider", _build)
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.03, stop_event.set)
+    await main(stop_event=stop_event)
+
+    out = capsys.readouterr().out
+    assert seen_spool == [None]
+    assert "spool.unavailable" in out
+    assert "collector.shutdown" in out
+    assert not [name for name in fake_provider.meter.observables if "_spool_" in name]
+    assert "sentinel_collector_health_score" in fake_provider.meter.observables
+
+
+async def test_main_with_spool_disabled_builds_no_spool(monkeypatch, enrolled_pki_dir, capsys):
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    monkeypatch.setenv("BACKEND__URL", "https://localhost:4317")
+    monkeypatch.setenv("SPOOL__ENABLED", "false")
+    monkeypatch.setattr(main_module, "HEARTBEAT_INTERVAL_S", 0.01)
+
+    seen_spool = []
+    fake_provider = _FakeMeterProvider()
+
+    def _build(settings, *, spool=None, hot=None):  # pylint: disable=unused-argument
+        seen_spool.append(spool)
+        return fake_provider
+
+    monkeypatch.setattr(main_module, "build_meter_provider", _build)
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.03, stop_event.set)
+    await main(stop_event=stop_event)
+
+    assert seen_spool == [None]
+    assert "spool.disabled" in capsys.readouterr().out
+
+
+async def test_heartbeat_reports_to_the_health_monitor(settings):
+    beats: list[bool] = []
+    check = main_module._HeartbeatCheck(  # pylint: disable=protected-access
+        settings, None, main_module.structlog.get_logger(), on_beat=lambda: beats.append(True)
+    )
+    await check.run()
+    assert beats == [True]
+
+
+async def test_renewed_certificate_requests_a_restart(monkeypatch, enrolled_pki_dir, capsys):
+    """#34: new credentials need a fresh process, so main() returns the
+    restart exit code once renewal succeeds."""
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    monkeypatch.setenv("BACKEND__URL", "https://localhost:4317")
+    monkeypatch.setattr(main_module, "HEARTBEAT_INTERVAL_S", 0.01)
+    fake_provider = _FakeMeterProvider()
+    monkeypatch.setattr(
+        main_module, "build_meter_provider", lambda settings, **kwargs: fake_provider
+    )
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+
+    async def renews_at_once(settings, *, stop_event, on_renewed):  # pylint: disable=unused-argument
+        await asyncio.sleep(0.02)
+        on_renewed()
+
+    monkeypatch.setattr(main_module, "renewal_loop", renews_at_once)
+
+    code = await asyncio.wait_for(main(), 5)
+
+    assert code == main_module.RESTART_EXIT_CODE == 75
+    out = capsys.readouterr().out
+    assert "collector.restart_for_renewed_certificate" in out
+    assert "collector.shutdown" in out
+
+
+async def test_main_finishes_an_interrupted_certificate_swap(monkeypatch, enrolled_pki_dir):
+    (enrolled_pki_dir / (CERT_FILENAME + ".new")).write_text("not a certificate")
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    fake_provider = _FakeMeterProvider()
+    monkeypatch.setattr(
+        main_module, "build_meter_provider", lambda settings, **kwargs: fake_provider
+    )
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.03, stop_event.set)
+
+    assert await main(stop_event=stop_event) is None
+    assert not list(enrolled_pki_dir.glob("*.new"))
+
+
+async def test_main_opens_the_hot_buffer_under_data_dir(monkeypatch, enrolled_pki_dir, tmp_path):
+    """#35: the recent-sample buffer lives at <data_dir>/hot.lmdb."""
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    seen = []
+    fake_provider = _FakeMeterProvider()
+
+    def _build(settings, *, spool=None, hot=None):  # pylint: disable=unused-argument
+        seen.append(hot)
+        return fake_provider
+
+    monkeypatch.setattr(main_module, "build_meter_provider", _build)
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.03, stop_event.set)
+    await main(stop_event=stop_event)
+
+    assert len(seen) == 1
+    hot = seen[0]
+    assert hot is not None and hot.path == str(tmp_path / "data" / "hot.lmdb")
+    assert "sentinel_collector_hot_buffer_records" in fake_provider.meter.observables
+
+
+async def test_main_without_the_hot_buffer(monkeypatch, enrolled_pki_dir):
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    monkeypatch.setenv("HOT__ENABLED", "false")
+    seen = []
+    fake_provider = _FakeMeterProvider()
+
+    def _build(settings, *, spool=None, hot=None):  # pylint: disable=unused-argument
+        seen.append(hot)
+        return fake_provider
+
+    monkeypatch.setattr(main_module, "build_meter_provider", _build)
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.03, stop_event.set)
+    await main(stop_event=stop_event)
+    assert seen == [None]
+
+
+def test_wifi_check_is_built_only_when_enabled():
+    """#37: Wi-Fi is opt-in."""
+    log = main_module.structlog.get_logger()
+    off = load_settings(collector_id="node-1")
+    on = load_settings(collector_id="node-1", wifi={"enabled": True, "interface": "wlan1"})
+    assert not [c for c in main_module._build_checks(off, None, log, semaphore=None)  # pylint: disable=protected-access
+                if isinstance(c, WifiCheck)]
+    [wifi] = [c for c in main_module._build_checks(on, None, log, semaphore=None)  # pylint: disable=protected-access
+              if isinstance(c, WifiCheck)]
+    assert wifi.interface == "wlan1"
+
+
+def test_mtr_checks_are_built_per_target():
+    """#38: one MtrCheck per configured target."""
+    settings = load_settings(
+        collector_id="node-1",
+        mtr={"targets": [{"target_id": "isp", "host": "192.0.2.1"},
+                         {"target_id": "dns", "host": "192.0.2.53"}]},
+    )
+    log = main_module.structlog.get_logger()
+    built = [c for c in main_module._build_checks(settings, None, log, semaphore=None)  # pylint: disable=protected-access
+             if isinstance(c, MtrCheck)]
+    assert [c.target.target_id for c in built] == ["isp", "dns"]

@@ -32,7 +32,7 @@ This document designs the architecture extensions that address each scenario. Ea
 ┌──────────────────────────────────────────────────────────────────────┐
 │                    GLOBAL TIER (optional)                               │
 │  global-api (Go/Gin)    global-vm (vmselect cluster)                     │
-│  global-frontend (SvelteKit)   global-pg (read replica)                  │
+│  global-frontend (TanStack)    global-pg (read replica)                  │
 │  Cross-site anomaly correlator (Python)                                  │
 └───────────┬────────────────┬────────────────┬───────────┘
                  │                │                │
@@ -126,9 +126,9 @@ GET  /api/v1/global/topology                 — inter-site topology (WAN links,
 WS   /api/v1/ws/global/live                  — real-time global anomaly feed
 ```
 
-#### Global SvelteKit Frontend
+#### Global Frontend (TanStack)
 
-A second SvelteKit build (`frontend-global/`) with additional views:
+A second TanStack SPA build (`frontend-global/`, ADR 0013) with additional views:
 
 - **Site fleet table:** all sites with heartbeat status, last anomaly, ML model state summary
 - **Global anomaly timeline:** swim-lane per site, cross-site correlation groups highlighted
@@ -232,7 +232,7 @@ services:
 
 A slow BGP route leak or a shared ISP degradation may cause RTT elevation at Plant A, Plant B, and the MSP office simultaneously — each as a minor anomaly that each site's ML model classifies as low-confidence. Viewed together, they form a high-confidence **cross-site correlated event**.
 
-Academic basis: This is the core motivation of the Trinocular project (van Adrichem et al., TMA 2025, referenced in ROADMAP.md Phase 9): cross-probe correlated outage detection is significantly more accurate than single-probe detection for WAN-originated events.
+Academic basis: This is the core motivation of the Trinocular project (van Adrichem et al., TMA 2025, referenced in the phase epics (#165) Phase 9): cross-probe correlated outage detection is significantly more accurate than single-probe detection for WAN-originated events.
 
 ### 4.2 Cross-Site Correlator Service
 
@@ -275,7 +275,7 @@ def correlate_across_sites(
 | OT register anomaly at 2+ sites same production line | Coordinated attack or shared PLC firmware bug | +0.6 (OT-specific) |
 | ML anomaly only (no Tier 1) at 3+ sites | Slow coordinated intrusion — too subtle for static thresholds | +0.5 |
 
-Correlated groups are written to `global.correlated_events` table and surfaced in the global SvelteKit dashboard with a correlation confidence score.
+Correlated groups are written to `global.correlated_events` table and surfaced in the global dashboard with a correlation confidence score.
 
 ### 4.3 IP-to-ASN Enrichment
 
@@ -466,7 +466,7 @@ DELETE /api/v1/maintenance/:id                 — end maintenance window early
 GET    /api/v1/maintenance/history             — audit trail of all windows
 ```
 
-During an active maintenance window: ML training contamination masks the period; alert routing is suppressed; the SvelteKit dashboard shows a visible "MAINTENANCE" banner over affected collectors.
+During an active maintenance window: ML training contamination masks the period; alert routing is suppressed; the site dashboard shows a visible "MAINTENANCE" banner over affected collectors.
 
 ---
 
@@ -474,7 +474,7 @@ During an active maintenance window: ML training contamination masks the period;
 
 ### 9.1 Tamper-Evident Evidence Bundles
 
-From ROADMAP.md Phase 6 (#47, #48), extended for multi-site:
+From the phase epics (#165) Phase 6 (#47, #48), extended for multi-site:
 
 ```json
 {
@@ -563,7 +563,7 @@ analyselaptop_ml_training_duration_seconds{collector_id, metric_group}
 analyselaptop_ml_model_size_bytes{collector_id, metric_group}
 ```
 
-These feed a **capacity planning panel** in the SvelteKit dashboard showing projected disk usage growth, estimated time to storage exhaustion, and analysis cycle latency trend.
+These feed a **capacity planning panel** in the site dashboard showing projected disk usage growth, estimated time to storage exhaustion, and analysis cycle latency trend.
 
 ### 10.4 Role-Based Access Control (RBAC)
 
@@ -593,7 +593,7 @@ The `ot-operator` role implements the **least-privilege principle** for OT envir
 | Anomaly detection | Per-site ML (LSTM-AE + ADWIN) | + Cross-site correlation (DBSCAN temporal clustering) |
 | ML learning | Independent per-site models | + Federated (FedAvg gradient aggregation); cold-start in 2d vs 7d |
 | Alerting | Go webhook/SMTP dispatch | + vmalert + Alertmanager (dedup, group, silence, PagerDuty) |
-| Frontend | Single-site SvelteKit | + Global SvelteKit view (fleet table, global timeline, correlation panel) |
+| Frontend | Single-site TanStack SPA (ADR 0013) | + Global TanStack view (fleet table, global timeline, correlation panel) |
 | Air-gap support | Partial (all services local) | Full (USB PKI bootstrap, offline model, supervised sync) |
 | OT isolation | Tier 1 only (CUSUM/EWMA) | + IEC 62443 rule-based detections (Modbus write, STP burst, new MAC) |
 | Evidence | Phase 6 JSON+hash export | + Multi-site cross-site bundle; audit log (append-only) |

@@ -1,7 +1,7 @@
 # asyncio Event Loop Optimization — Collector Reference
 
 > **Audience:** Claude Opus agent and human contributors implementing or debugging the SENTINEL v2 collector.
-> **Cross-reference:** OPUS-AGENT-GUIDE-V2.md §12 → this document.
+> **Cross-reference:** epic #165 (coding patterns) → this document.
 > **Date:** 2026-07-26
 
 ---
@@ -13,7 +13,7 @@ The asyncio event loop is single-threaded. One blocking call freezes **all** con
 | Blocking anti-pattern | Correct async replacement |
 |---|---|
 | `time.sleep(n)` | `await asyncio.sleep(n)` |
-| `subprocess.run()` / `Popen()` | `await asyncio.create_subprocess_exec()` (OPUS-AGENT-GUIDE-V2 §5.4) |
+| `subprocess.run()` / `Popen()` | `await asyncio.create_subprocess_exec()` (epic #165 (coding patterns)) |
 | `requests.get()` | `await aiohttp.ClientSession().get()` |
 | `socket.connect()` | `await asyncio.open_connection()` |
 | CPU-heavy loop (>5 ms) | `await loop.run_in_executor(None, fn)` |
@@ -67,7 +67,7 @@ async def main() -> None:
         tg.create_task(_sigterm_watcher(stop))
 ```
 
-**Rule:** `warn_threshold_ms=50` is the correct default. The ≤30s full-cycle NFR (OPUS-AGENT-GUIDE-V2 §8) means any single blocking call >50ms is worth investigating.
+**Rule:** `warn_threshold_ms=50` is the correct default. The ≤30s full-cycle NFR (epic #165 (coding patterns)) means any single blocking call >50ms is worth investigating.
 
 ---
 
@@ -264,7 +264,7 @@ uvloop==0.21.0; sys_platform == "linux"
 
 ## 8. TaskGroup vs gather() — Why TaskGroup Wins
 
-This project uses `asyncio.TaskGroup` (§5.8 in OPUS-AGENT-GUIDE-V2) rather than `asyncio.gather()`. The key difference:
+This project uses `asyncio.TaskGroup` (§5.8 in epic #165 (coding patterns)) rather than `asyncio.gather()`. The key difference:
 
 | | `asyncio.gather()` | `asyncio.TaskGroup` |
 |---|---|---|
@@ -284,7 +284,7 @@ This project uses `asyncio.TaskGroup` (§5.8 in OPUS-AGENT-GUIDE-V2) rather than
 | `time.sleep()` in a coroutine | `event_loop.blocked` warning > 1000ms; all checks stall | `await asyncio.sleep()` |
 | No timeout on a probe | Check hangs indefinitely; semaphore slot never released; cycle exceeds 30s | Wrap in `asyncio.wait_for(self._do_check(), timeout=self.timeout_s)` |
 | New `aiohttp.ClientSession` per call | Memory leak; connection pool exhaustion after ~100 probes | Class-level session singleton (§5 above) |
-| `asyncio.gather()` in scheduler | Silent exception swallow; broken check goes undetected | `asyncio.TaskGroup` (OPUS-AGENT-GUIDE-V2 §5.8) |
+| `asyncio.gather()` in scheduler | Silent exception swallow; broken check goes undetected | `asyncio.TaskGroup` (epic #165 (coding patterns)) |
 | Blocking DNS in `net_dns.py` | Event loop stalls during DNS resolution | Use `dns.asyncresolver.resolve()` from dnspython |
 | CPU work on loop thread | `event_loop.blocked` warnings; CPU usage spikes | `await run_in_thread(fn)` (§3 above) |
 | Thread pool > 2 workers on Pi | Exceeds 5% CPU NFR under load | Hard cap at 2 in `ThreadPoolExecutor(max_workers=2)` |

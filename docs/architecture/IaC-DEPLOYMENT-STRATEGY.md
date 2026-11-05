@@ -3,7 +3,7 @@
 > **Date:** 2026-07-25
 > **Updated:** 2026-07-25 — Added Wi-Fi analysis Docker Compose configuration (§5.4).
 > **Status:** Proposed
-> **Scope:** Full v2 stack — backend hub (ingest / analyse / api / nginx / federation-agent), storage (VictoriaMetrics + PostgreSQL), frontend (SvelteKit static), and collector fleet (50+ nodes, each running the Python collector as a Docker container).
+> **Scope:** Full v2 stack — backend hub (ingest / analyse / api / nginx / federation-agent), storage (VictoriaMetrics + PostgreSQL), frontend (TanStack SPA static), and collector fleet (50+ nodes, each running the Python collector as a Docker container).
 > **Collector v2 design:** See [`../collector/COLLECTOR-V2-REFACTOR.md`](../collector/COLLECTOR-V2-REFACTOR.md) for the full Python collector feature set and `requirements.txt`.
 
 ---
@@ -603,7 +603,7 @@ Passive 802.11 frame capture (monitor mode) is **not** enabled in the default co
 2. Bringing the monitor interface up: `ip link set wlan0mon up` (`CAP_NET_ADMIN`)
 3. Capturing with scapy or tcpdump on the monitor interface (`CAP_NET_RAW`)
 
-Monitor mode disconnects the adapter from its associated AP, meaning the node loses its Wi-Fi network path. This is only viable if the node has a **second** Wi-Fi adapter dedicated to monitoring, or if it is connected to the hub via Ethernet. It is tracked as a future capability in [`../collector/ROADMAP.md`](../collector/ROADMAP.md).
+Monitor mode disconnects the adapter from its associated AP, meaning the node loses its Wi-Fi network path. This is only viable if the node has a **second** Wi-Fi adapter dedicated to monitoring, or if it is connected to the hub via Ethernet. It is tracked as a future capability in the phase epics (#165).
 
 #### Capability summary for collector nodes
 
@@ -919,5 +919,5 @@ Sequential (not parallel) updates ensure at most one collector is unavailable at
 | Q3 | Air-gapped deployments | Replace GHCR pull with a local Docker registry mirror (`registry:2` container on hub); change `image:` to point at `hub-ip:5000/analyselaptop/collector` |
 | Q4 | TLS for Nginx | Self-signed cert in bootstrap is fine for internal/OT deployments; replace with Let's Encrypt (`certbot`) for public-facing hubs |
 | Q5 | v1 → v2 migration | v1 nodes run standalone Python or binary outside Docker; migrate by running `bootstrap-collector.sh` and enrolling the node in the new PKI. No node_exporter removal needed (v2 collector container bundles all host metrics). |
-| Q6 | Wi-Fi monitor mode | Requires a second Wi-Fi adapter dedicated to passive capture; tracked in ROADMAP.md. Not included in base configuration. |
+| Q6 | Wi-Fi monitor mode | Requires a second Wi-Fi adapter dedicated to passive capture; tracked in the phase epics (#165). Not included in base configuration. |
 | Q7 | Wi-Fi interface name stability | On some Pi OS versions, `wlan0` can become `wlan1` after a kernel update. Use `SUBSYSTEM=="net", ACTION=="add", ATTR{address}=="<mac>", NAME="wlan0"` udev rule to pin the name. Document in bootstrap-collector.sh. |

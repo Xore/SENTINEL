@@ -110,7 +110,7 @@ bcast_mcast:
 ```
 
 Requires `CAP_NET_RAW`. See
-[`docs/tasks/RESEARCH-BCAST-MCAST-GOPACKET.md`](../tasks/RESEARCH-BCAST-MCAST-GOPACKET.md)
+`issue #43`
 for the research validation task before deploying on Raspberry Pi.
 
 ---

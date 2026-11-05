@@ -92,6 +92,7 @@ jobs:
           SSL_CERT_FILE: ${{ runner.temp }}/sentinel-dev-ca.crt
           BACKEND__PKI_DIR: ${{ runner.temp }}/dev-node-1-pki
           PYTHONPATH: ${{ github.workspace }}
+          DATA_DIR: ${{ runner.temp }}/collector-data
         run: |
           set -euo pipefail
           collector_log="${RUNNER_TEMP}/collector.log"
@@ -382,12 +383,236 @@ jobs:
               raise SystemExit(f"unexpected unauthorized metrics response: {payload}")
           PY
 
+      - name: Spool keeps exports through a hub outage and replays them (#32)
+        shell: bash
+        env:
+          SSL_CERT_FILE: ${{ runner.temp }}/sentinel-dev-ca.crt
+          BACKEND__PKI_DIR: ${{ runner.temp }}/dev-node-1-pki
+          PYTHONPATH: ${{ github.workspace }}
+          DATA_DIR: ${{ runner.temp }}/collector-data
+          BACKEND__RETRY_BACKOFF_S: "1"
+          SPOOL__POLL_INTERVAL_S: "1"
+          SPOOL__MAX_BACKOFF_S: "4"
+        run: |
+          set -euo pipefail
+          outage_log="${RUNNER_TEMP}/collector-outage.log"
+          replay_log="${RUNNER_TEMP}/collector-replay.log"
+          export_result="${RUNNER_TEMP}/vm-outage-export.jsonl"
+          replayed_result="${RUNNER_TEMP}/vm-spool-replayed.json"
+          collector_pid=""
+          stop_collector() {
+            if [[ -n "${collector_pid}" ]] && kill -0 "${collector_pid}" 2>/dev/null; then
+              kill -TERM "${collector_pid}" 2>/dev/null || true
+              wait "${collector_pid}" 2>/dev/null || true
+            fi
+          }
+          trap stop_collector EXIT
+
+          # 1. Hub outage: exports fail and must land in the on-disk spool.
+          docker compose stop ingest
+          outage_start="$(date -u +%s)"
+          python -m collector >"${outage_log}" 2>&1 &
+          collector_pid=$!
+          spooled=false
+          for attempt in $(seq 1 60); do
+            if grep --fixed-strings --quiet 'export.spooled' "${outage_log}"; then
+              spooled=true
+              break
+            fi
+            if ! kill -0 "${collector_pid}" 2>/dev/null; then
+              echo "collector exited during the outage"
+              cat "${outage_log}"
+              exit 1
+            fi
+            sleep 2
+          done
+          # 2. Restart while the hub is still down: the backlog must survive it.
+          stop_collector
+          outage_end="$(date -u +%s)"
+          if [[ "${spooled}" != true ]]; then
+            echo "no export was spooled during the hub outage"
+            cat "${outage_log}"
+            exit 1
+          fi
+
+          # 3. Recovery: the restarted collector replays the backlog.
+          docker compose start ingest
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --insecure https://localhost:8443/readyz >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          python -m collector >"${replay_log}" 2>&1 &
+          collector_pid=$!
+
+          replayed=false
+          for attempt in $(seq 1 90); do
+            # Samples timestamped inside the outage can only come from replay:
+            # the hub was not accepting anything then.
+            curl --fail --silent --show-error --get \
+              --data-urlencode \
+              'match[]=sentinel_collector_heartbeat_total{collector_id="dev-node-1",site_id="site-a"}' \
+              --data-urlencode "start=${outage_start}" \
+              --data-urlencode "end=${outage_end}" \
+              --output "${export_result}" \
+              http://localhost:8428/api/v1/export || true
+            curl --fail --silent --show-error --get \
+              --data-urlencode \
+              'query=sentinel_collector_spool_replayed_total{collector_id="dev-node-1",site_id="site-a"}' \
+              --output "${replayed_result}" \
+              http://localhost:8428/api/v1/query || true
+            if python - "${export_result}" "${replayed_result}" \
+                "${outage_start}" "${outage_end}" <<'PY'
+          import json
+          import sys
+
+          start_ms, end_ms = int(sys.argv[3]) * 1000, int(sys.argv[4]) * 1000
+          in_outage = 0
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              for line in handle:
+                  if line.strip():
+                      series = json.loads(line)
+                      in_outage += sum(
+                          start_ms <= ts <= end_ms for ts in series.get("timestamps", [])
+                      )
+          replayed = json.load(open(sys.argv[2], encoding="utf-8"))
+          values = [
+              float(row["value"][1])
+              for row in replayed.get("data", {}).get("result", [])
+          ]
+          if in_outage < 1 or not values or max(values) < 1:
+              raise SystemExit(1)
+          print(f"{in_outage} outage-window heartbeat samples replayed")
+          PY
+            then
+              replayed=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "${replayed}" != true ]]; then
+            echo "spooled exports were not replayed into VictoriaMetrics"
+            cat "${outage_log}"
+            cat "${replay_log}"
+            test ! -f "${export_result}" || cat "${export_result}"
+            test ! -f "${replayed_result}" || cat "${replayed_result}"
+            exit 1
+          fi
+          if grep --fixed-strings --quiet 'c2-03-storage-secret' \
+              "${outage_log}" "${replay_log}"; then
+            echo "raw HTTP target leaked into collector logs"
+            exit 1
+          fi
+
+      - name: Collector renews its certificate over mTLS (#34)
+        shell: bash
+        env:
+          SSL_CERT_FILE: ${{ runner.temp }}/sentinel-dev-ca.crt
+          BACKEND__PKI_DIR: ${{ runner.temp }}/dev-node-1-pki
+          PYTHONPATH: ${{ github.workspace }}
+          DATA_DIR: ${{ runner.temp }}/collector-data
+        run: |
+          set -euo pipefail
+          old_pki="${RUNNER_TEMP}/dev-node-1-pki-before-renewal"
+          renew_log="${RUNNER_TEMP}/collector-renewed.log"
+          heartbeat_result="${RUNNER_TEMP}/vm-renewed-heartbeat.json"
+          rm -rf "${old_pki}"
+          cp -a "${BACKEND__PKI_DIR}" "${old_pki}"
+
+          # Force one renewal now (the 90-day leaf is far outside the window).
+          python - <<'PY'
+          import asyncio
+          from pathlib import Path
+
+          from cryptography import x509
+
+          from collector.config import load_settings
+          from collector.pki.renew import renew_once
+
+          settings = load_settings()
+          cert = Path(settings.backend.pki_dir) / "collector.crt"
+          before = x509.load_pem_x509_certificate(cert.read_bytes()).serial_number
+          asyncio.run(renew_once(settings))
+          after = x509.load_pem_x509_certificate(cert.read_bytes()).serial_number
+          if after == before:
+              raise SystemExit("renewal did not replace the certificate")
+          print(f"renewed: serial {before:x} -> {after:x}")
+          PY
+          renewed_at="$(date -u +%s)"
+
+          # The old certificate must no longer be accepted by ingest.
+          python - "${old_pki}" <<'PY'
+          import sys
+
+          import grpc
+          from opentelemetry.proto.collector.metrics.v1 import metrics_service_pb2
+          from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2_grpc import (
+              MetricsServiceStub,
+          )
+          from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
+          from opentelemetry.proto.metrics.v1.metrics_pb2 import ResourceMetrics
+          from opentelemetry.proto.resource.v1.resource_pb2 import Resource
+
+          from collector.transport.mtls import load_channel_credentials
+
+          def attr(key, value):
+              return KeyValue(key=key, value=AnyValue(string_value=value))
+
+          request = metrics_service_pb2.ExportMetricsServiceRequest(
+              resource_metrics=[
+                  ResourceMetrics(
+                      resource=Resource(
+                          attributes=[
+                              attr("service.name", "sentinel-collector"),
+                              attr("site_id", "site-a"),
+                              attr("collector_id", "dev-node-1"),
+                          ]
+                      )
+                  )
+              ]
+          )
+          channel = grpc.secure_channel("localhost:4317", load_channel_credentials(sys.argv[1]))
+          try:
+              MetricsServiceStub(channel).Export(request, timeout=10)
+          except grpc.RpcError as exc:
+              if exc.code() != grpc.StatusCode.PERMISSION_DENIED:
+                  raise SystemExit(f"old certificate: expected PERMISSION_DENIED, got {exc.code()}")
+              print("old certificate rejected by ingest: PERMISSION_DENIED")
+          else:
+              raise SystemExit("ingest still accepts the replaced certificate")
+          finally:
+              channel.close()
+          PY
+
+          # A collector on the renewed certificate keeps exporting.
+          python -m collector >"${renew_log}" 2>&1 &
+          collector_pid=$!
+          trap 'kill -TERM "${collector_pid}" 2>/dev/null || true; wait "${collector_pid}" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 60); do
+            curl --fail --silent --show-error --get \
+              --data-urlencode \
+              'match[]=sentinel_collector_heartbeat_total{collector_id="dev-node-1",site_id="site-a"}' \
+              --data-urlencode "start=${renewed_at}" \
+              --output "${heartbeat_result}" \
+              http://localhost:8428/api/v1/export || true
+            if test -s "${heartbeat_result}"; then
+              echo "heartbeat accepted on the renewed certificate"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "no heartbeat arrived on the renewed certificate"
+          cat "${renew_log}"
+          exit 1
+
       - name: Diagnostics and cleanup
         if: always()
         shell: bash
         run: |
-          test ! -f "${RUNNER_TEMP}/collector.log" \
-            || cat "${RUNNER_TEMP}/collector.log"
+          for log in collector collector-outage collector-replay collector-renewed; do
+            test ! -f "${RUNNER_TEMP}/${log}.log" || cat "${RUNNER_TEMP}/${log}.log"
+          done
           docker compose ps --all || true
           docker compose logs --no-color || true
           docker compose down --volumes --remove-orphans || true

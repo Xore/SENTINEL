@@ -892,3 +892,51 @@ class TestSimulatedBacklogDrain:
         assert queue.count() == 0
         assert queue.quarantined_count() == 0
         queue.close()
+
+
+class TestReplaySupport:
+    """Queue additions the export spool's replayer relies on (#32)."""
+
+    def test_quarantine_moves_a_queued_record(self, db_path):
+        with SqliteQueue(db_path) as queue:
+            envelope = _make()
+            queue.enqueue(envelope)
+
+            assert queue.quarantine(envelope.event_id, "rejected:INVALID_ARGUMENT") is True
+
+            assert queue.count() == 0
+            assert queue.quarantined_count() == 1
+            assert queue.quarantined_total() == 1
+        [(event_id, reason, _)] = _quarantine_rows(db_path)
+        assert (event_id, reason) == (envelope.event_id, "rejected:INVALID_ARGUMENT")
+
+    def test_quarantine_of_an_unknown_record_is_a_no_op(self, db_path):
+        with SqliteQueue(db_path) as queue:
+            assert queue.quarantine(str(uuid.uuid4()), "rejected") is False
+            assert queue.quarantined_total() == 0
+
+    def test_oldest_created_at(self, db_path):
+        base = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
+        with SqliteQueue(db_path) as queue:
+            assert queue.oldest_created_at() is None
+            queue.enqueue(_make(created_at=base + timedelta(seconds=5), ttl=timedelta(days=3650)))
+            queue.enqueue(_make(created_at=base, ttl=timedelta(days=3650)))
+
+            assert queue.oldest_created_at() == base
+
+    def test_evicted_total_counts_cap_evictions(self, db_path):
+        with SqliteQueue(db_path, max_records=2) as queue:
+            for _ in range(5):
+                queue.enqueue(_make())
+
+            assert queue.count() == 2
+            assert queue.evicted_total() == 3
+
+    def test_corrupt_rows_count_as_quarantined(self, db_path):
+        with SqliteQueue(db_path) as queue:
+            envelope = _make()
+            queue.enqueue(envelope)
+            _overwrite_blob(db_path, envelope.event_id, b"not-json")
+
+            assert queue.peek(10) == []
+            assert queue.quarantined_total() == 1

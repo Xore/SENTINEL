@@ -248,7 +248,7 @@ ansible probe-site-a -i deploy/ansible/inventory/hosts.yml \
 
 ## 7. Frontend: Fleet Status Table
 
-The API service (`GET /api/v1/collectors`) returns per-collector health fields that the SvelteKit fleet table consumes:
+The API service (`GET /api/v1/collectors`) returns per-collector health fields that the dashboard's TanStack Table fleet view consumes:
 
 ```json
 {

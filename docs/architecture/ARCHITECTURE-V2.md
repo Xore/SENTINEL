@@ -4,7 +4,7 @@
 >
 > `ARCHITECTURE-V2-EXTENDED.md` is the single authoritative v2 architecture document. It covers:
 > - Single-site baseline (50-collector, single-server Docker Compose)
-> - Service decomposition: collector (Go), ingest (Go), analyse (Python), api (Go/Gin), frontend (SvelteKit)
+> - Service decomposition: collector (Go), ingest (Go), analyse (Python), api (Go/Gin), frontend (TanStack SPA, ADR 0013)
 > - Storage tier: VictoriaMetrics + PostgreSQL
 > - Multi-site federation and global tier
 > - Backend HA (VictoriaMetrics dual-write, Patroni PostgreSQL)
@@ -16,4 +16,4 @@
 > - RBAC, evidence bundles, audit log, collector auto-update
 >
 > Implementation phases are tracked in
-> [`../collector/ROADMAP.md`](../collector/ROADMAP.md).
+> the phase epics (#165).

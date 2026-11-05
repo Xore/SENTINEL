@@ -17,10 +17,9 @@ Three properties this module owes the rest of the collector:
   a measurement; a missing binary, a manager/permission failure, or an
   unrecognized token is a degraded check that emits no state sample.
 
-Standalone in this claim: not yet registered by `collector/__main__.py` and
-does not create any OTel instrument. Registration and metric emission are a
-later, separately reviewed claim (see the S3-01B forward package in
-docs/guides/AGENT-COORDINATION.md).
+Emits `sentinel_collector_host_service_active` under `target_id`
+(docs/contracts/METRICS.md, Phase 3 host families): 1 for `active`, 0 for a
+state systemd actually reported, and nothing when the state is undetermined.
 """
 
 from __future__ import annotations
@@ -28,21 +27,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
-import re
 import sys
 
 import structlog
 from opentelemetry.metrics import Meter
 
-from collector.checks import BaseCheck, CheckResult
+from collector.checks import BaseCheck, CheckResult, host_windows
 from collector.config import CollectorSettings
+from collector.utils.thread_pool import run_in_thread
+from collector.validation import validate_service_name, validate_target_id
 
 log = structlog.get_logger()
 
 DEFAULT_TIMEOUT_S = 5.0
-
-# systemd's documented unit-name length limit.
-MAX_UNIT_NAME_LEN = 255
 
 ACTIVE_STATE = "active"
 
@@ -53,45 +50,6 @@ ACTIVE_STATE = "active"
 KNOWN_INACTIVE_STATES = frozenset(
     {"inactive", "deactivating", "activating", "reloading", "failed", "maintenance"}
 )
-
-# docs/contracts/METRICS.md's ADR 0009 identifier rule. Duplicated here rather
-# than imported from `collector/config.py`, which is frozen under the active
-# S2-02 claim; ledger Q-12 proposes consolidating it in S3-01B.
-_TARGET_ID_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-
-# systemd unit names use alphanumerics plus ":-_.\" and "@" for templates. The
-# leading character must be alphanumeric so a configured name can never be
-# parsed by `systemctl` as an option, even before the `--` separator below.
-_SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.@\\-]*$")
-
-
-def _validate_target_id(value: str) -> str:
-    """The only identifier permitted to become a metric label."""
-    if not isinstance(value, str) or not _TARGET_ID_RE.match(value):
-        raise ValueError(
-            "target_id must be a lowercase RFC 1123 DNS label 1-63 characters "
-            f"long, matching [a-z0-9]([a-z0-9-]*[a-z0-9])? (ADR 0009): got {value!r}"
-        )
-    return value
-
-
-def _validate_service_name(value: str) -> str:
-    """Bound the operational unit name: printable, option-safe, length-capped."""
-    if not isinstance(value, str) or not value or value != value.strip():
-        raise ValueError(
-            f"service_name must be a non-empty, non-whitespace-padded value: got {value!r}"
-        )
-    if len(value) > MAX_UNIT_NAME_LEN:
-        raise ValueError(
-            f"service_name must be at most {MAX_UNIT_NAME_LEN} characters: got {len(value)}"
-        )
-    if not _SERVICE_NAME_RE.match(value):
-        raise ValueError(
-            "service_name must start with an alphanumeric character and contain only "
-            rf"alphanumerics, ':', '_', '.', '@', '\' or '-': got {value!r}"
-        )
-    return value
-
 
 def _validate_timeout(value: float) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
@@ -187,17 +145,41 @@ class HostServiceCheck(BaseCheck):
         semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
-        self.target_id = _validate_target_id(target_id)
-        self._service_name = _validate_service_name(service_name)
+        self.target_id = validate_target_id(target_id)
+        self._service_name = validate_service_name(service_name)
         self._timeout_s = _validate_timeout(timeout_s)
+        self._active = (
+            meter.create_gauge(
+                "sentinel_collector_host_service_active",
+                description="1 if the configured systemd unit is active, 0 for a reported "
+                "inactive state",
+                unit="1",
+            )
+            if meter is not None
+            else None
+        )
+
+    def is_enabled(self) -> bool:
+        return super().is_enabled() and self.config.host.enabled
+
+    def _record(self, value: float) -> None:
+        if self._active is not None:
+            self._active.set(value, attributes={"target_id": self.target_id})
 
     async def run(self) -> CheckResult:
-        if sys.platform != "linux":
-            return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
-
         labels = {"target_id": self.target_id}
         try:
-            state = await _query_service_state(self._service_name, timeout_s=self._timeout_s)
+            if sys.platform == "linux":
+                state = await _query_service_state(self._service_name, timeout_s=self._timeout_s)
+                active = state == ACTIVE_STATE
+            elif sys.platform == "win32":
+                state = await asyncio.wait_for(
+                    run_in_thread(host_windows.query_service_state, self._service_name),
+                    timeout=self._timeout_s,
+                )
+                active = state == host_windows.RUNNING_STATE
+            else:
+                return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires —
@@ -213,8 +195,10 @@ class HostServiceCheck(BaseCheck):
                 ok=False, labels=labels, error=f"{self.target_id}: {type(exc).__name__}"
             )
 
-        if state == ACTIVE_STATE:
+        if active:
+            self._record(1.0)
             return CheckResult(ok=True, metrics={"service_active": 1.0}, labels=labels)
+        self._record(0.0)
         return CheckResult(
             ok=False,
             metrics={"service_active": 0.0},

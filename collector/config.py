@@ -32,26 +32,22 @@ from pydantic_settings import (
 )
 
 from collector.utils.thread_pool import default_worker_count
+from collector.validation import (
+    validate_dns_label,
+    validate_interface,
+    validate_mount_path,
+    validate_process_name,
+    validate_service_name,
+)
 
 # Env var naming the YAML config file, if the caller doesn't pass one explicitly.
 CONFIG_ENV_VAR = "COLLECTOR_CONFIG"
 
-# ADR 0009 — site_id/collector_id are lower-case RFC 1123 DNS labels
-# (1-63 chars). Every database key, API authorization query, metric
-# validation path, and federation envelope relies on this same identity
-# rule, so it is rejected here rather than silently coerced (e.g. lower-
-# cased) — a silent transform would let an operator believe they configured
-# "Site-A" when the system actually identifies the node as "site-a".
-_DNS_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-
-
-def _validate_dns_label(value: str, field_name: str) -> str:
-    if not _DNS_LABEL_RE.match(value):
-        raise ValueError(
-            f"{field_name} must be a lowercase RFC 1123 DNS label 1-63 characters "
-            f"long, matching [a-z0-9]([a-z0-9-]*[a-z0-9])? (ADR 0009): got {value!r}"
-        )
-    return value
+# ADR 0009 identity rule, shared with the check modules (collector.validation,
+# issue #49). Rejected rather than silently coerced (e.g. lower-cased) — a
+# silent transform would let an operator believe they configured "Site-A" when
+# the system actually identifies the node as "site-a".
+_validate_dns_label = validate_dns_label
 
 
 class ConfigError(Exception):
@@ -138,21 +134,33 @@ class BackendConfig(BaseModel):
     retry_backoff_s: float = Field(default=2.0, gt=0)
     enroll_url: str = "https://hub.internal:8443/api/pki/enroll"
     bootstrap_token: str | None = None
+    # Certificate renewal (#34, ADR 0014). `renew_url` defaults to the
+    # enroll URL with its last path segment replaced by `renew`.
+    renew_url: str | None = None
+    renew_before_days: float = Field(default=14.0, gt=0, le=60)
+    renew_check_interval_s: float = Field(default=6 * 60 * 60, gt=0)
+
+    def effective_renew_url(self) -> str:
+        if self.renew_url:
+            return self.renew_url
+        base, _, _last = self.enroll_url.rstrip("/").rpartition("/")
+        return f"{base}/renew"
 
 
 class WifiConfig(BaseModel):
-    enabled: bool = True
+    """Wi-Fi link health for one interface (#37). Opt-in: most collectors
+    are wired, and a check against a missing `wlan0` would only fail."""
+
+    enabled: bool = False
     interface: str = "wlan0"
-    scan_interval_s: int = Field(default=60, gt=0)
+    scan_interval_s: int = Field(default=60, gt=0, le=3600)
+    # Log an AP change at warning (True) or info (False); always counted.
     ap_change_alert: bool = True
 
-
-class MtrConfig(BaseModel):
-    enabled: bool = True
-    targets: list[str] = Field(default_factory=list)
-    max_hops: int = Field(default=30, ge=1, le=255)
-    probes_per_hop: int = Field(default=3, ge=1)
-    interval_s: int = Field(default=300, gt=0)
+    @field_validator("interface")
+    @classmethod
+    def _interface_is_a_bounded_label(cls, value: str) -> str:
+        return validate_interface(value)
 
 
 class BcastMcastConfig(BaseModel):
@@ -184,6 +192,32 @@ class IcmpTarget(BaseModel):
     @classmethod
     def _validate_host_field(cls, value: str) -> str:
         return _validate_icmp_host(value)
+
+
+MTR_MAX_TARGETS = 8
+MTR_MAX_HOPS = 32
+
+
+class MtrConfig(BaseModel):
+    """Hop tracing (#38). Targets use the ICMP target shape, so only the
+    operator's `target_id` (never the host) can become a label; the hop
+    *index* is the per-hop label, bounded by `max_hops`. Together the caps
+    bound each per-hop family at MTR_MAX_TARGETS x MTR_MAX_HOPS series."""
+
+    enabled: bool = True
+    targets: list[IcmpTarget] = Field(default_factory=list)
+    max_hops: int = Field(default=30, ge=1, le=MTR_MAX_HOPS)
+    probes_per_hop: int = Field(default=3, ge=1, le=10)
+    interval_s: int = Field(default=300, ge=60)
+    # How long one probe round waits for its replies.
+    timeout_s: float = Field(default=1.0, gt=0, le=5)
+
+    @field_validator("targets")
+    @classmethod
+    def _validate_targets_field(cls, value: list[IcmpTarget]) -> list[IcmpTarget]:
+        if len(value) > MTR_MAX_TARGETS:
+            raise ValueError(f"mtr targets: at most {MTR_MAX_TARGETS} allowed, got {len(value)}")
+        return _validate_target_list(value, "mtr")
 
 
 class IcmpConfig(BaseModel):
@@ -331,7 +365,7 @@ class LatencyTarget(BaseModel):
 
 class LatencyConfig(BaseModel):
     """RTT/jitter burst probing. Separate from `IcmpConfig` and disabled by
-    default (Q-4's resolution, docs/guides/AGENT-COORDINATION.md) — sharing
+    default (Q-4's resolution, the former coordination ledger (git history)) — sharing
     ICMP's target list would silently multiply packet volume on every
     enabled ICMP target."""
 
@@ -350,6 +384,182 @@ class LatencyConfig(BaseModel):
     @classmethod
     def _validate_timeout(cls, value: float) -> float:
         return _validate_finite_timeout(value)
+
+
+# --------------------------------------------------------------------------- #
+# Host health (Phase 3, issue #31) — docs/contracts/METRICS.md "Phase 3 host
+# families". Each list is capped so its label stays within the family's
+# stated cardinality budget, and every label-bearing entry carries an
+# operator-assigned `target_id`; paths, process names and unit names are
+# operational lookup values that never become labels.
+# --------------------------------------------------------------------------- #
+_MAX_HOST_DISKS = 16
+_MAX_HOST_INTERFACES = 8
+
+
+def _validate_unique_ids(targets: list[Any], family: str, cap: int) -> list[Any]:
+    if len(targets) > cap:
+        raise ValueError(f"host {family}: at most {cap} allowed, got {len(targets)}")
+    seen: set[str] = set()
+    for target in targets:
+        if target.target_id in seen:
+            raise ValueError(f"host {family}: duplicate target_id {target.target_id!r}")
+        seen.add(target.target_id)
+    return targets
+
+
+class HostDiskTarget(BaseModel):
+    """One mount whose used ratio is reported under `target_id` (issue #50)."""
+
+    target_id: str
+    path: str
+
+    @field_validator("target_id")
+    @classmethod
+    def _validate_target_id(cls, value: str) -> str:
+        return validate_dns_label(value, "target_id")
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        return validate_mount_path(value)
+
+
+class HostProcessTarget(BaseModel):
+    target_id: str
+    process_name: str
+
+    @field_validator("target_id")
+    @classmethod
+    def _validate_target_id(cls, value: str) -> str:
+        return validate_dns_label(value, "target_id")
+
+    @field_validator("process_name")
+    @classmethod
+    def _validate_process_name(cls, value: str) -> str:
+        return validate_process_name(value)
+
+
+class HostServiceTarget(BaseModel):
+    target_id: str
+    service_name: str
+
+    @field_validator("target_id")
+    @classmethod
+    def _validate_target_id(cls, value: str) -> str:
+        return validate_dns_label(value, "target_id")
+
+    @field_validator("service_name")
+    @classmethod
+    def _validate_service_name(cls, value: str) -> str:
+        return validate_service_name(value)
+
+
+def _default_disks() -> list[HostDiskTarget]:
+    return [HostDiskTarget(target_id="root", path="/")]
+
+
+class HostConfig(BaseModel):
+    """Host vitals. `enabled` is the family switch; each sub-family has its
+    own flag or list, and a disabled or empty sub-family constructs no check.
+
+    CPU, memory, load and the root disk are on by default because the fleet
+    view cannot tell host stress from collector failure without them.
+    Interfaces, processes and services are site-specific and start empty.
+    """
+
+    enabled: bool = True
+    cpu: bool = True
+    memory: bool = True
+    load: bool = True
+    disks: list[HostDiskTarget] = Field(default_factory=_default_disks)
+    interfaces: list[str] = Field(default_factory=list)
+    processes: list[HostProcessTarget] = Field(default_factory=list)
+    services: list[HostServiceTarget] = Field(default_factory=list)
+    service_timeout_s: float = Field(default=5.0, gt=0)
+
+    @field_validator("disks")
+    @classmethod
+    def _validate_disks(cls, value: list[HostDiskTarget]) -> list[HostDiskTarget]:
+        return _validate_unique_ids(value, "disks", _MAX_HOST_DISKS)
+
+    @field_validator("interfaces")
+    @classmethod
+    def _validate_interfaces(cls, value: list[str]) -> list[str]:
+        if len(value) > _MAX_HOST_INTERFACES:
+            raise ValueError(
+                f"host interfaces: at most {_MAX_HOST_INTERFACES} allowed, got {len(value)}"
+            )
+        if len(set(value)) != len(value):
+            raise ValueError("host interfaces: duplicate interface name")
+        return [validate_interface(interface) for interface in value]
+
+    @field_validator("processes")
+    @classmethod
+    def _validate_processes(cls, value: list[HostProcessTarget]) -> list[HostProcessTarget]:
+        return _validate_unique_ids(value, "processes", _MAX_TARGETS_PER_FAMILY)
+
+    @field_validator("services")
+    @classmethod
+    def _validate_services(cls, value: list[HostServiceTarget]) -> list[HostServiceTarget]:
+        return _validate_unique_ids(value, "services", _MAX_TARGETS_PER_FAMILY)
+
+    @field_validator("service_timeout_s")
+    @classmethod
+    def _validate_timeout(cls, value: float) -> float:
+        return _validate_finite_timeout(value)
+
+
+# --------------------------------------------------------------------------- #
+# Durable export spool (Phase 4, issue #32) — docs/contracts/METRICS.md
+# "Phase 4 spool families". The two upper bounds are the architecture's
+# retention envelope: at most 24 hours of buffered telemetry and at most
+# 200 MB on disk. Operators may configure less, never more.
+# --------------------------------------------------------------------------- #
+SPOOL_MAX_AGE_S = 24 * 60 * 60
+SPOOL_MAX_BYTES = 200 * 1024 * 1024
+
+
+HOT_MAX_WINDOW_S = 60 * 60
+HOT_MAX_MAP_BYTES = 256 * 1024 * 1024
+
+
+class HotBufferConfig(BaseModel):
+    """The local recent-sample window (#35): the last `window_s` of exported
+    data points, for on-site recall without the hub. Not a delivery path —
+    outage durability is the spool's job."""
+
+    enabled: bool = True
+    path: str | None = None
+    window_s: int = Field(default=30 * 60, gt=0, le=HOT_MAX_WINDOW_S)
+    map_size_bytes: int = Field(default=64 * 1024 * 1024, ge=1024 * 1024, le=HOT_MAX_MAP_BYTES)
+    max_records: int = Field(default=200_000, gt=0)
+
+
+class SpoolConfig(BaseModel):
+    """Failed OTLP exports are written here and replayed oldest-first.
+
+    `path` defaults to `<data_dir>/spool/metrics.sqlite3`. Retry pacing reuses
+    `backend.retry_backoff_s` as the initial delay.
+    """
+
+    enabled: bool = True
+    path: str | None = None
+    max_bytes: int = Field(default=SPOOL_MAX_BYTES, gt=0, le=SPOOL_MAX_BYTES)
+    max_records: int = Field(default=100_000, gt=0)
+    max_age_s: int = Field(default=SPOOL_MAX_AGE_S, gt=0, le=SPOOL_MAX_AGE_S)
+    batch_size: int = Field(default=50, gt=0, le=1000)
+    poll_interval_s: float = Field(default=5.0, gt=0)
+    max_backoff_s: float = Field(default=300.0, gt=0)
+    max_attempts: int = Field(default=10, gt=0)
+    send_timeout_s: float = Field(default=10.0, gt=0)
+
+    @field_validator("poll_interval_s", "max_backoff_s", "send_timeout_s")
+    @classmethod
+    def _validate_finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("must be a finite number")
+        return value
 
 
 # --------------------------------------------------------------------------- #
@@ -399,6 +609,9 @@ class CollectorSettings(BaseSettings):
     http: HttpConfig = HttpConfig()
     dns: DnsConfig = DnsConfig()
     latency: LatencyConfig = LatencyConfig()
+    host: HostConfig = HostConfig()
+    spool: SpoolConfig = SpoolConfig()
+    hot: HotBufferConfig = HotBufferConfig()
     log_level: str = "INFO"
     data_dir: str = "/var/lib/analyselaptop/data"
     # Shared semaphore size capping total concurrent check network operations
@@ -421,6 +634,14 @@ class CollectorSettings(BaseSettings):
         extra="ignore",
     )
 
+    def hot_path(self) -> str:
+        """Where the recent-sample LMDB environment lives on disk."""
+        return self.hot.path or os.path.join(self.data_dir, "hot.lmdb")
+
+    def spool_path(self) -> str:
+        """Where the durable export spool lives on disk."""
+        return self.spool.path or os.path.join(self.data_dir, "spool", "metrics.sqlite3")
+
     @field_validator("collector_id", "site_id")
     @classmethod
     def _validate_identity_fields(cls, value: str, info: ValidationInfo) -> str:
@@ -434,7 +655,7 @@ class CollectorSettings(BaseSettings):
         # for plain int fields — Literal validation is an exact-match check,
         # not a coercive type, so e.g. SCAN_LEVEL_MAX=1 arrives as the
         # string "1" and fails Literal[1, 2, 3] outright. Found live on lab
-        # host .33 (see docs/guides/AGENT-COORDINATION.md, S1-02 Codex
+        # host .33 (see the former coordination ledger (git history), S1-02 Codex
         # review 1). Only numeric strings are converted; anything else
         # passes through so the Literal check still rejects it with a
         # clear error.

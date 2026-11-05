@@ -46,3 +46,7 @@ structlog==24.4.0
 # Event loop (Linux-only speedup; soft dependency — see
 # docs/guides/ASYNCIO-OPTIMIZATION.md §7, collector/__main__.py's import guard)
 uvloop==0.23.0; sys_platform == "linux"
+
+# Windows host health (#36, ADR 0015). Windows only: Linux field collectors
+# read /proc and systemd directly and never install or bundle psutil.
+psutil==7.2.2; sys_platform == "win32"

@@ -70,7 +70,7 @@ pytest collector/tests/ -v --tb=short
   ```
 - [ ] Metrics reach the sink within one scheduler cycle (≤30 s)
 - [ ] `collector_id` and `site_id` labels appear on every exported metric
-- [ ] Hub-unreachable scenario: metrics buffer to `lmdb` hot store; reconnect → buffered metrics flush
+- [ ] Hub-unreachable scenario: failed exports land in the spool (`spool/metrics.sqlite3`); reconnect → spooled exports replay (CI covers this: integration step #32)
 
 ### A5. PyInstaller binary build
 
@@ -147,7 +147,8 @@ sudo setcap cap_net_raw+ep ./analyselaptop-collector
 ### B4. Graceful degradation (.33)
 
 - [ ] Remove `CAP_NET_RAW` → ICMP/MTR/bcast checks skip; log shows structured warning `cap_net_raw_missing`; all other checks continue
-- [ ] Stop the hub → collector buffers to `lmdb`; `du -sh /var/lib/analyselaptop/data/hot.lmdb/` grows; restart hub → buffered metrics flush within one retry cycle
+- [ ] Stop the hub → `sentinel_collector_spool_records` grows and `du -sh /var/lib/analyselaptop/data/spool/` grows; restart hub → the spool drains within one backoff cycle
+- [ ] `python -m collector.store.hot --latest` shows readings from the last 30 minutes while the hub is down
 - [ ] `python3-bpfcc` absent → eBPF checks skip; log shows `ebpf_unavailable`; all other checks continue
 
 ### B5. Systemd service (.33)

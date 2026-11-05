@@ -38,7 +38,7 @@ frontend, with multi-site federation, HA, and federated ML.
 │  hub/analyse  (Python)  — CUSUM/EWMA/PCA, RCA DAG, MDP, ML         │
 │  hub/api      (Go)      — REST + WebSocket, JWT/RBAC                 │
 │  VictoriaMetrics (metrics)   PostgreSQL (events, RCA, PKI, audit)   │
-│  frontend/ (SvelteKit static SPA) via Nginx                         │
+│  frontend/ (TanStack static SPA) via Nginx                         │
 └──────────────────────────────────────────────────────────────────────┘
            │ federation agent (mTLS, selective forward)
            ▼
@@ -53,17 +53,18 @@ lacks headroom the deployment escalates to a small-form-factor x86-64 PC
 
 ### Design documents
 
-Open work — unstarted phases, research gates, undecided design questions — is
-tracked in [GitHub Issues](https://github.com/Xore/SENTINEL/issues). The
-documents below describe what each part of the system is and why; the issues
-say what is left to build.
+Open work is tracked as GitHub epics with sub-issues, rooted at
+[#165 — SENTINEL v2 delivery roadmap](https://github.com/Xore/SENTINEL/issues/165):
+one epic per phase (goal, steps, exit gate, current status) and one task issue
+per piece of work. The documents below describe what each part of the system is
+and why; the epics say what is left to build and in what order.
 
 | Document | Contents |
 |---|---|
 | [`docs/architecture/ARCHITECTURE-V2-EXTENDED.md`](docs/architecture/ARCHITECTURE-V2-EXTENDED.md) | **Primary v2 design.** Single-site baseline, federation, HA, cross-site correlation, federated ML, OT isolation, RBAC, evidence |
 | [`docs/collector/COLLECTOR-V2-REFACTOR.md`](docs/collector/COLLECTOR-V2-REFACTOR.md) | Collector design spec (config schema, check model, transport, PKI) |
-| [`docs/guides/OPUS-AGENT-GUIDE-V2.md`](docs/guides/OPUS-AGENT-GUIDE-V2.md) | Phased implementation guide, patterns, NFRs, common mistakes |
-| [`docs/collector/ROADMAP.md`](docs/collector/ROADMAP.md) | Phased collector implementation plan |
+| [`docs/contracts/`](docs/contracts/README.md) | Normative API, metrics, events, enrollment and evidence contracts |
+| [`docs/architecture/decisions/`](docs/architecture/decisions/README.md) | Accepted ADRs |
 | [`docs/ml/ML_BASELINE_LEARNING.md`](docs/ml/ML_BASELINE_LEARNING.md) | LSTM-AE baseline learning + ADWIN drift design |
 
 ---
@@ -75,11 +76,11 @@ collector/          v2 Python asyncio collector (in progress)
 deploy/             deployment config (.env.example)
 docs/
   architecture/     v2 architecture (single-site + multi-site)
-  collector/        collector design spec + roadmap
-  guides/           implementation guide, research, decisions
+  collector/        collector design spec
+  contracts/        normative contracts
+  guides/           setup, operations, testing, research
   ml/               ML baseline-learning design
   theory/           academic background and references
-  gap-analysis/     v1→v2 feature-parity analysis
 ```
 
 ---

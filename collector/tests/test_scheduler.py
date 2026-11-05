@@ -87,7 +87,7 @@ async def test_broken_check_does_not_cancel_healthy_sibling(settings):
     """S2-01 sibling isolation: a check that bypasses BaseCheck's never-raise
     contract must not cancel or block other checks scheduled in the same
     cycle. Superseded the old ExceptionGroup-propagation behavior
-    (docs/guides/OPUS-AGENT-GUIDE-V2.md §5.8 predates this fix).
+    (epic #165 (coding patterns) predates this fix).
     """
     broken = _BrokenCheck(settings, meter=None)
     healthy = _CountingCheck(settings, interval_s=0.02)
@@ -300,3 +300,16 @@ async def test_stop_event_already_set_runs_zero_cycles(settings):
     stop_event.set()
     await run_scheduler([check], cycle_s=0.01, stop_event=stop_event)
     assert check.call_count == 0
+
+
+async def test_on_cycle_receives_each_cycle_duration(settings):
+    """#34: the health score's overrun signal."""
+    durations: list[float] = []
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.06, stop_event.set)
+    await run_scheduler(
+        [_CountingCheck(settings)], cycle_s=0.01, stop_event=stop_event,
+        on_cycle=durations.append,
+    )
+    assert len(durations) >= 2
+    assert all(d >= 0 for d in durations)

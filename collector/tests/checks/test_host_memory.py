@@ -160,11 +160,11 @@ class TestHostMemoryCheck:
             path.chmod(0o644)
 
     async def test_unsupported_platform_reports_failure(self, settings, tmp_path, monkeypatch):
-        monkeypatch.setattr("collector.checks.host_memory.sys.platform", "win32")
+        monkeypatch.setattr("collector.checks.host_memory.sys.platform", "darwin")
         check = HostMemoryCheck(settings, meter=None, meminfo_path=str(tmp_path / "meminfo"))
         result = await check.run()
         assert result.ok is False
-        assert "win32" in result.error
+        assert "darwin" in result.error
 
     async def test_slow_read_is_cancellable(self, settings, monkeypatch):
         check = HostMemoryCheck(settings, meter=None)

@@ -47,6 +47,7 @@ func run() error {
 	publicTLSConfig, err := transport.PublicServerTLSConfig(
 		cfg.TLSCertFile,
 		cfg.TLSKeyFile,
+		cfg.ClientCAFile,
 	)
 	if err != nil {
 		return err
@@ -97,6 +98,7 @@ func run() error {
 		publicTLSConfig,
 		&ready,
 		enrollment.NewHandler(enrollmentService),
+		enrollment.NewRenewHandler(enrollmentService),
 	)
 	errorChannel := make(chan error, 2)
 	go func() {
@@ -141,6 +143,7 @@ func newHTTPServer(
 	tlsConfig *tls.Config,
 	ready *atomic.Bool,
 	enrollmentHandler http.Handler,
+	renewalHandler http.Handler,
 ) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(writer http.ResponseWriter, _ *http.Request) {
@@ -154,6 +157,7 @@ func newHTTPServer(
 		writer.WriteHeader(http.StatusNoContent)
 	})
 	mux.Handle("/api/pki/enroll", enrollmentHandler)
+	mux.Handle("/api/pki/renew", renewalHandler)
 	return &http.Server{
 		Addr:              address,
 		Handler:           mux,

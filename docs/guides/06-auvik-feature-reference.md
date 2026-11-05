@@ -4,7 +4,7 @@ Captured 2026-07-24 from a live Auvik Network Management trial
 (`xore.eu2.my.auvik.com`, site "Xore Headquarters") plus Auvik's public
 documentation. This is a **reference of what Auvik does**, used to shape our own
 collector's network-map and monitoring roadmap (see
-[07-network-map-and-monitoring-roadmap.md](07-network-map-and-monitoring-roadmap.md)).
+epic #185 (network map)).
 It is descriptive, not a spec to copy 1:1 — our collector stays passive-first,
 read-only and safety-gated (see [01-design-and-safety.md](01-design-and-safety.md)).
 

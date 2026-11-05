@@ -75,11 +75,11 @@ backend:
   retry_max: 10
   retry_backoff_s: 2.0
 
-wifi:
+wifi:                    # off by default; enable on collectors with a radio
   enabled: true
   interface: wlan0
-  scan_interval_s: 60
-  ap_change_alert: true
+  scan_interval_s: 60      # link read interval; the radio is never scanned
+  ap_change_alert: true    # log AP changes at warning (always counted)
 
 bcast_mcast:
   enabled: true
@@ -88,9 +88,21 @@ bcast_mcast:
   top_n: 10
   interval_s: 300
 
+# Durable export spool: exports the hub could not accept are kept on disk
+# (<data_dir>/spool/ by default) and replayed when it is reachable again.
+# 24 h and 200 MB are both the defaults and the ceilings.
+spool:
+  enabled: true
+  max_age_s: 86400
+  max_bytes: 209715200
+
 log_level: INFO
 data_dir: /var/lib/analyselaptop/data
 ```
+
+The spool is described in [`docs/contracts/METRICS.md`](../contracts/METRICS.md)
+under "Phase 4 spool families". Watch `sentinel_collector_spool_oldest_age_seconds`:
+a value that keeps rising means the hub is not accepting data from this collector.
 
 ### 3. Grant capabilities
 

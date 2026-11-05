@@ -1,0 +1,53 @@
+# SENTINEL signed updater: one verification/install pass (ADR 0006, #33).
+# Started only by analyselaptop-updater.timer (or an operator). Runs as root
+# because it replaces the collector's release and restarts that one unit;
+# it takes no input from the collector.
+#
+# /usr/local/sbin/analyselaptop-updater is the operator-installed entry point
+# for `python -m collector.updater`, root-owned and outside the release tree
+# it manages, so an update can never replace the updater itself.
+#
+# Exit codes: 0 up to date/updated, 1 config/unexpected error, 2 manifest or
+# artifact rejected, 3 install failed and the previous release was restored,
+# 4 the restored release is unhealthy too, 75 temporary (busy/hub down).
+
+[Unit]
+Description=SENTINEL signed collector updater
+Documentation=https://github.com/Xore/SENTINEL/blob/main/docs/contracts/COLLECTOR-UPDATE-MANIFEST-V1.md
+Wants=network-online.target
+After=network-online.target
+# Unconfigured nodes skip the pass. Concurrent passes are prevented by the
+# installer's lock in /opt/analyselaptop/.updater.lock.
+ConditionPathExists=/etc/analyselaptop/updater.json
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/analyselaptop-updater --config /etc/analyselaptop/updater.json
+# Download (up to 256 MiB) plus the restart and health window.
+TimeoutStartSec=30min
+SuccessExitStatus=75
+StandardOutput=journal
+StandardError=journal
+
+# Only the release tree is writable; the trust store and config are read-only.
+ProtectSystem=strict
+ReadWritePaths=/opt/analyselaptop
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+# AF_UNIX reaches systemd for the restart; AF_INET/6 reach the hub.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+UMask=0022

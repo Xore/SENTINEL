@@ -15,13 +15,9 @@ func ServerTLSConfig(certFile, keyFile, clientCAFile string) (*tls.Config, error
 	if err != nil {
 		return nil, fmt.Errorf("load ingest TLS key pair: %w", err)
 	}
-	caPEM, err := os.ReadFile(clientCAFile)
+	clientCAs, err := loadClientCAs(clientCAFile)
 	if err != nil {
-		return nil, fmt.Errorf("read collector CA: %w", err)
-	}
-	clientCAs := x509.NewCertPool()
-	if !clientCAs.AppendCertsFromPEM(caPEM) {
-		return nil, fmt.Errorf("collector CA file contains no valid certificates")
+		return nil, err
 	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
@@ -32,15 +28,36 @@ func ServerTLSConfig(certFile, keyFile, clientCAFile string) (*tls.Config, error
 }
 
 // PublicServerTLSConfig loads the HTTPS identity used by unauthenticated
-// health checks and token-authenticated enrollment. It never requests a client
-// certificate because collectors do not have one before enrollment.
-func PublicServerTLSConfig(certFile, keyFile string) (*tls.Config, error) {
+// health checks, token-authenticated enrollment, and certificate-authenticated
+// renewal. It requests but never requires a client certificate: collectors
+// have none before enrollment, while renewal (ADR 0014) needs one. A
+// certificate that is presented is verified against the collector CA, so a
+// handler that sees `VerifiedChains` can trust it.
+func PublicServerTLSConfig(certFile, keyFile, clientCAFile string) (*tls.Config, error) {
 	certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
 		return nil, fmt.Errorf("load HTTPS TLS key pair: %w", err)
 	}
+	clientCAs, err := loadClientCAs(clientCAFile)
+	if err != nil {
+		return nil, err
+	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{certificate},
+		ClientAuth:   tls.VerifyClientCertIfGiven,
+		ClientCAs:    clientCAs,
 	}, nil
+}
+
+func loadClientCAs(clientCAFile string) (*x509.CertPool, error) {
+	caPEM, err := os.ReadFile(clientCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read collector CA: %w", err)
+	}
+	clientCAs := x509.NewCertPool()
+	if !clientCAs.AppendCertsFromPEM(caPEM) {
+		return nil, fmt.Errorf("collector CA file contains no valid certificates")
+	}
+	return clientCAs, nil
 }

@@ -8,11 +8,11 @@ import time
 
 import pytest
 from collector.checks.host_process import (
-    MAX_COMM_LEN,
     HostProcessCheck,
     ProcessScan,
     _scan_for_process,
 )
+from collector.validation import MAX_COMM_LEN
 
 
 def _make_fake_proc(tmp_path, pid_to_comm: dict[str, str]):
@@ -237,13 +237,13 @@ class TestHostProcessCheck:
         assert result.error == "web-server: FileNotFoundError"
 
     async def test_unsupported_platform_reports_failure(self, settings, tmp_path, monkeypatch):
-        monkeypatch.setattr("collector.checks.host_process.sys.platform", "win32")
+        monkeypatch.setattr("collector.checks.host_process.sys.platform", "darwin")
         check = _check(settings, proc_root=str(tmp_path / "proc"))
 
         result = await check.run()
 
         assert result.ok is False
-        assert "win32" in result.error
+        assert "darwin" in result.error
 
     async def test_slow_scan_is_cancellable(self, settings, monkeypatch):
         def slow_scan(proc_root, process_name):  # pylint: disable=unused-argument

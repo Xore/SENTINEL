@@ -24,7 +24,7 @@ from collections.abc import Callable
 # stdlib's own documented public import path and imports fine at runtime on
 # every platform — a stub/astroid resolution gap, not a real absence.
 # Confirmed via Codex's Windows/Python 3.14.5 pylint run (see
-# docs/guides/AGENT-COORDINATION.md, S1-02 Codex review 1).
+# the former coordination ledger (git history), S1-02 Codex review 1).
 from concurrent.futures import ThreadPoolExecutor  # pylint: disable=no-name-in-module
 
 # Upper bound on the auto-derived default. The pool exists to keep blocking

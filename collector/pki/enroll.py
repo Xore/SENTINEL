@@ -4,8 +4,8 @@ directory.
 
 This implements the custom CSR-POST protocol chosen over RFC 7030 EST for a
 small, closed collector fleet — see
-``docs/gap-analysis/gap-analysis-collector-vs-standalone.md`` §3 for the
-rationale. ``pki/renew.py`` (a later phase) reuses the same wire format.
+``the removed gap-analysis notes (git history)`` §3 for the
+rationale. ``pki/renew.py`` reuses the same wire format against ``/api/pki/renew``.
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ class EnrollmentError(Exception):
 # transient enough to retry — everything else, including any status not
 # explicitly listed here (e.g. 405, 410, 415), is treated as a terminal
 # rejection of the request itself and fails immediately. Per Q-1's decision
-# and Codex review 2 in docs/guides/AGENT-COORDINATION.md: an allowlist of
+# and Codex review 2 in the former coordination ledger (git history): an allowlist of
 # retryable statuses, not a denylist of terminal ones — an unlisted status
 # must fail fast, not silently retry.
 _RETRYABLE_STATUSES = frozenset({408, 425, 429}) | frozenset(range(500, 600))
@@ -133,18 +133,26 @@ def _write_pem(path: Path, pem_text: str, *, mode: int) -> None:
 
 
 async def _post_csr(
-    session: aiohttp.ClientSession, settings: CollectorSettings, csr_pem: str
+    session: aiohttp.ClientSession,
+    settings: CollectorSettings,
+    csr_pem: str,
+    *,
+    url: str | None = None,
+    send_token: bool = True,
 ) -> tuple[str, str]:
-    """POST the CSR to the enroll endpoint. Returns (cert_pem, ca_cert_pem)."""
+    """POST the CSR to the enroll endpoint (or, for renewal, `url` with
+    `send_token=False` — renewal authenticates with the client certificate,
+    never the bootstrap token). Returns (cert_pem, ca_cert_pem)."""
     headers = {}
-    if settings.backend.bootstrap_token:
+    if send_token and settings.backend.bootstrap_token:
         headers["Authorization"] = f"Bearer {settings.backend.bootstrap_token}"
     payload = {
         "collector_id": settings.collector_id,
         "site_id": settings.site_id,
         "csr_pem": csr_pem,
     }
-    async with session.post(settings.backend.enroll_url, json=payload, headers=headers) as resp:
+    target = url if url is not None else settings.backend.enroll_url
+    async with session.post(target, json=payload, headers=headers) as resp:
         if resp.status != 200:
             body = await resp.text()
             raise _HttpEnrollError(

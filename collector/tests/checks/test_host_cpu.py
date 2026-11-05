@@ -193,11 +193,11 @@ class TestHostCpuCheck:
             path.chmod(0o644)
 
     async def test_unsupported_platform_reports_failure(self, settings, tmp_path, monkeypatch):
-        monkeypatch.setattr("collector.checks.host_cpu.sys.platform", "win32")
+        monkeypatch.setattr("collector.checks.host_cpu.sys.platform", "darwin")
         check = HostCpuCheck(settings, meter=None, proc_stat_path=str(tmp_path / "stat"))
         result = await check.run()
         assert result.ok is False
-        assert "win32" in result.error
+        assert "darwin" in result.error
 
     async def test_slow_read_is_cancellable(self, settings, monkeypatch):
         check = HostCpuCheck(settings, meter=None)

@@ -14,69 +14,29 @@ A `found=False` scan is only reported as "not running" when every PID was
 inspectable. If part of `/proc` could not be read, absence has not been
 established, so the check degrades instead of asserting a false negative.
 
-Standalone in this claim: not yet registered by `collector/__main__.py` and
-does not create any OTel instrument. Registration and metric emission are a
-later, separately reviewed claim (see the S3-01B forward package in
-docs/guides/AGENT-COORDINATION.md).
+Emits `sentinel_collector_host_process_running` under `target_id`
+(docs/contracts/METRICS.md, Phase 3 host families): 1 when seen, 0 only when
+absence is proven, and nothing when the scan degraded.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
-import re
 import sys
 from typing import NamedTuple
 
 import structlog
 from opentelemetry.metrics import Meter
 
-from collector.checks import BaseCheck, CheckResult
+from collector.checks import BaseCheck, CheckResult, host_windows
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
+from collector.validation import validate_process_name, validate_target_id
 
 log = structlog.get_logger()
 
 DEFAULT_PROC_ROOT = "/proc"
-
-# The kernel truncates `/proc/<pid>/comm` to `TASK_COMM_LEN - 1` characters, so
-# a longer configured name can never match any process. Rejecting it at
-# construction turns a permanently-false check into a startup error.
-MAX_COMM_LEN = 15
-
-# docs/contracts/METRICS.md's ADR 0009 identifier rule. Duplicated here rather
-# than imported from `collector/config.py`, which is frozen under the active
-# S2-02 claim; ledger Q-12 proposes consolidating it in S3-01B.
-_TARGET_ID_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-
-
-def _validate_target_id(value: str) -> str:
-    """The only identifier permitted to become a metric label."""
-    if not isinstance(value, str) or not _TARGET_ID_RE.match(value):
-        raise ValueError(
-            "target_id must be a lowercase RFC 1123 DNS label 1-63 characters "
-            f"long, matching [a-z0-9]([a-z0-9-]*[a-z0-9])? (ADR 0009): got {value!r}"
-        )
-    return value
-
-
-def _validate_process_name(value: str) -> str:
-    """Bound the operational lookup value: non-empty, single-line, printable,
-    and short enough that the kernel's `comm` truncation cannot make it
-    unmatchable."""
-    if not isinstance(value, str) or not value or value != value.strip():
-        raise ValueError(
-            f"process_name must be a non-empty, non-whitespace-padded value: got {value!r}"
-        )
-    if not value.isprintable():
-        raise ValueError("process_name must not contain control characters")
-    if len(value) > MAX_COMM_LEN:
-        raise ValueError(
-            f"process_name must be at most {MAX_COMM_LEN} characters — the kernel truncates "
-            f"/proc/<pid>/comm to TASK_COMM_LEN-1, so a longer name never matches: got {value!r}"
-        )
-    return value
-
 
 class ProcessScan(NamedTuple):
     """Outcome of one `/proc` scan.
@@ -133,17 +93,38 @@ class HostProcessCheck(BaseCheck):
         semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
-        self.target_id = _validate_target_id(target_id)
-        self._process_name = _validate_process_name(process_name)
+        self.target_id = validate_target_id(target_id)
+        self._process_name = validate_process_name(process_name)
         self._proc_root = proc_root
+        self._running = (
+            meter.create_gauge(
+                "sentinel_collector_host_process_running",
+                description="1 if the configured process is running, 0 if proven absent",
+                unit="1",
+            )
+            if meter is not None
+            else None
+        )
+
+    def is_enabled(self) -> bool:
+        return super().is_enabled() and self.config.host.enabled
+
+    def _record(self, value: float) -> None:
+        if self._running is not None:
+            self._running.set(value, attributes={"target_id": self.target_id})
 
     async def run(self) -> CheckResult:
-        if sys.platform != "linux":
-            return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
-
         labels = {"target_id": self.target_id}
         try:
-            scan = await run_in_thread(_scan_for_process, self._proc_root, self._process_name)
+            if sys.platform == "linux":
+                scan = await run_in_thread(_scan_for_process, self._proc_root, self._process_name)
+            elif sys.platform == "win32":
+                found, unreadable = await run_in_thread(
+                    host_windows.scan_for_process, self._process_name
+                )
+                scan = ProcessScan(found=found, unreadable=unreadable)
+            else:
+                return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires.
@@ -159,6 +140,7 @@ class HostProcessCheck(BaseCheck):
             )
 
         if scan.found:
+            self._record(1.0)
             return CheckResult(ok=True, metrics={"process_running": 1.0}, labels=labels)
 
         if scan.unreadable:
@@ -180,6 +162,7 @@ class HostProcessCheck(BaseCheck):
                 ),
             )
 
+        self._record(0.0)
         return CheckResult(
             ok=False,
             metrics={"process_running": 0.0},

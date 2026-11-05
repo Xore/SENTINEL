@@ -1,18 +1,21 @@
 """OTLP/gRPC metric export — wires an mTLS-secured `OTLPMetricExporter` into
-an OpenTelemetry `MeterProvider` for the collector's self-metrics and (in
-later phases) check metrics.
+an OpenTelemetry `MeterProvider` for the collector's self-metrics and check
+metrics. With a `MetricSpool`, failed exports are kept on disk and replayed
+(`collector.transport.spool`, issue #32).
 """
 from __future__ import annotations
 
 from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
 from opentelemetry.metrics import Meter
 from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.sdk.metrics.export import MetricExporter, PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 
 import collector
 from collector.config import CollectorSettings
+from collector.store.hot import HotBuffer, HotBufferExporter
 from collector.transport.mtls import load_channel_credentials
+from collector.transport.spool import GrpcSender, MetricSpool, SpoolingMetricExporter
 
 METER_NAME = "analyselaptop.collector"
 
@@ -20,14 +23,30 @@ METER_NAME = "analyselaptop.collector"
 SERVICE_NAME = "sentinel-collector"
 
 
-def build_meter_provider(settings: CollectorSettings) -> MeterProvider:
+def build_meter_provider(
+    settings: CollectorSettings,
+    *,
+    spool: MetricSpool | None = None,
+    hot: HotBuffer | None = None,
+) -> MeterProvider:
     """Build a MeterProvider that exports via OTLP/gRPC with mTLS to `backend.url`.
+
+    With `spool`, an export the hub does not accept is committed to the spool
+    instead of being dropped. With `hot`, every batch is also recorded in the
+    recent-sample hot buffer.
 
     Raises `collector.transport.mtls.MtlsCredentialError` if the collector
     has not been enrolled yet (see `collector.pki.enroll.ensure_enrolled`).
     """
     credentials = load_channel_credentials(settings.backend.pki_dir)
-    exporter = OTLPMetricExporter(endpoint=settings.backend.url, credentials=credentials)
+    exporter: MetricExporter = OTLPMetricExporter(
+        endpoint=settings.backend.url, credentials=credentials
+    )
+    if spool is not None:
+        exporter = SpoolingMetricExporter(exporter, spool)
+    if hot is not None:
+        # Outermost: every batch is recorded locally whatever its delivery fate.
+        exporter = HotBufferExporter(exporter, hot)
     reader = PeriodicExportingMetricReader(exporter)
     resource = Resource.create(
         {
@@ -55,6 +74,16 @@ def build_meter_provider(settings: CollectorSettings) -> MeterProvider:
         }
     )
     return MeterProvider(metric_readers=[reader], resource=resource)
+
+
+def build_replay_sender(settings: CollectorSettings) -> GrpcSender:
+    """The sender the spool replayer uses: its own mTLS channel to the same
+    `backend.url` the live exporter targets."""
+    return GrpcSender(
+        settings.backend.url,
+        load_channel_credentials(settings.backend.pki_dir),
+        timeout_s=settings.spool.send_timeout_s,
+    )
 
 
 def get_meter(provider: MeterProvider) -> Meter:

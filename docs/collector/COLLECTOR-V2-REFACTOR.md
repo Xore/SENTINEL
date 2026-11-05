@@ -509,7 +509,7 @@ build-collector:
 | C8 | SNMP: `net_snmp.py` (pysnmp) | 10 | |
 | C9 | ARP watch: `net_arp_watch.py` | 10 | |
 | C10 | Modbus passive: `net_modbus.py` (pymodbus) | 11 | |
-| C11 | Broadcast/multicast top-talker: `net_bcast.py` (scapy) | 12 | Research: RESEARCH-BCAST-MCAST.md |
+| C11 | Broadcast/multicast top-talker: `net_bcast.py` (scapy) | 12 | Research: issue #43 |
 | C13 | eBPF flow tracking: `ebpf/flow_tracker.py` (bcc) | 13–14 | Linux only; bcc via apt |
 | B1 | PyInstaller build pipeline + Dockerfile.collector-arm64 | 14 | |
 | B2 | CI: pytest + mypy + ruff + pyinstaller artifact upload | 14 | |
