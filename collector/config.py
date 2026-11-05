@@ -148,10 +148,19 @@ class BackendConfig(BaseModel):
 
 
 class WifiConfig(BaseModel):
-    enabled: bool = True
+    """Wi-Fi link health for one interface (#37). Opt-in: most collectors
+    are wired, and a check against a missing `wlan0` would only fail."""
+
+    enabled: bool = False
     interface: str = "wlan0"
-    scan_interval_s: int = Field(default=60, gt=0)
+    scan_interval_s: int = Field(default=60, gt=0, le=3600)
+    # Log an AP change at warning (True) or info (False); always counted.
     ap_change_alert: bool = True
+
+    @field_validator("interface")
+    @classmethod
+    def _interface_is_a_bounded_label(cls, value: str) -> str:
+        return validate_interface(value)
 
 
 class MtrConfig(BaseModel):

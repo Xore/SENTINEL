@@ -144,6 +144,43 @@ Identifier rules (`target_id`, interface, process, unit and path bounds) live
 in one module, `collector/validation.py`, used by both configuration loading
 and check construction (#49).
 
+## Phase C4 Wi-Fi families
+
+Link health for one configured wireless interface (#37, `wifi:` section,
+`WIFI__*`; **off by default**). Linux reads `iw dev <interface> link`;
+Windows reads `netsh wlan show interfaces` (English output only). Neither
+scans: a scan needs CAP_NET_ADMIN and takes the radio off-channel.
+
+| Metric | Type | Unit | Extra labels | Cardinality |
+|---|---|---|---|---:|
+| `sentinel_collector_wifi_connected` | gauge | `1` | `interface` | 1/collector |
+| `sentinel_collector_wifi_signal_dbm` | gauge | `dBm` | `interface` | 1/collector |
+| `sentinel_collector_wifi_signal_quality_ratio` | gauge | `1` | `interface` | 1/collector |
+| `sentinel_collector_wifi_receive_bitrate_bytes_per_second` | gauge | `By/s` | `interface` | 1/collector |
+| `sentinel_collector_wifi_transmit_bitrate_bytes_per_second` | gauge | `By/s` | `interface` | 1/collector |
+| `sentinel_collector_wifi_ap_changes_total` | counter | `1` | `interface` | 1/collector |
+
+Label and unit decisions:
+
+- `interface` is the only label. The SSID can carry customer data and the
+  BSSID is a MAC address, so **neither is ever a label**. The `wifi.ap_changed`
+  log line carries 12-character salted SHA-256 fingerprints of the two
+  BSSIDs instead, which is enough to tell roaming from flapping.
+- Signal strength stays in **dBm**: it is a logarithmic power reading with no
+  meaningful base-unit conversion. It is emitted only when measured: `iw`
+  always provides it, and on Windows only when `netsh` prints `Rssi`.
+  Windows' 0-100 % quality is exported separately as a `_ratio` and is
+  never converted into dBm.
+- Link (PHY) rates are converted from Mbit/s to the contract's base unit,
+  bytes per second, like the host network family.
+- The gauges are observable and report only a current reading (associated,
+  and at most two check intervals old). A disconnected link reports
+  `connected` 0 and stops the other series rather than repeating stale values.
+- An AP change is a different BSSID on the next association, including
+  after a disconnect. Re-associating with the same AP is not a change.
+  `ap_change_alert` chooses whether the change logs at warning or info; it
+  is counted either way.
+
 ## Phase 4 spool families
 
 The durable export spool (#32) keeps OTLP exports the hub did not accept and

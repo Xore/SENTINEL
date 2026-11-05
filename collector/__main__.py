@@ -28,6 +28,7 @@ from collector.checks.net_http import HttpCheck
 from collector.checks.net_icmp import IcmpCheck
 from collector.checks.net_latency import LatencyCheck
 from collector.checks.net_tcp import TcpCheck
+from collector.checks.net_wifi import WifiCheck
 from collector.config import CollectorSettings, ConfigError, install_sighup_reload, load_settings
 from collector.health.loop_watchdog import loop_latency_watchdog
 from collector.health.score import HealthMonitor
@@ -224,6 +225,9 @@ def _build_checks(
     checks: list[BaseCheck] = [
         _HeartbeatCheck(settings, meter, log, semaphore=semaphore, on_beat=on_heartbeat)
     ]
+
+    if settings.wifi.enabled:
+        checks.append(WifiCheck(settings, meter, semaphore=semaphore))
 
     if settings.icmp.enabled:
         for icmp_target in settings.icmp.targets:

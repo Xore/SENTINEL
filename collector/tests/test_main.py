@@ -21,6 +21,7 @@ from collector.checks.net_http import HttpCheck
 from collector.checks.net_icmp import IcmpCheck
 from collector.checks.net_latency import LatencyCheck
 from collector.checks.net_tcp import TcpCheck
+from collector.checks.net_wifi import WifiCheck
 from collector.config import load_settings
 from collector.pki.enroll import CERT_FILENAME
 
@@ -614,3 +615,15 @@ async def test_main_without_the_hot_buffer(monkeypatch, enrolled_pki_dir):
     asyncio.get_running_loop().call_later(0.03, stop_event.set)
     await main(stop_event=stop_event)
     assert seen == [None]
+
+
+def test_wifi_check_is_built_only_when_enabled():
+    """#37: Wi-Fi is opt-in."""
+    log = main_module.structlog.get_logger()
+    off = load_settings(collector_id="node-1")
+    on = load_settings(collector_id="node-1", wifi={"enabled": True, "interface": "wlan1"})
+    assert not [c for c in main_module._build_checks(off, None, log, semaphore=None)  # pylint: disable=protected-access
+                if isinstance(c, WifiCheck)]
+    [wifi] = [c for c in main_module._build_checks(on, None, log, semaphore=None)  # pylint: disable=protected-access
+              if isinstance(c, WifiCheck)]
+    assert wifi.interface == "wlan1"

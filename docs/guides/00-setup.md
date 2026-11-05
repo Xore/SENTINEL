@@ -75,11 +75,11 @@ backend:
   retry_max: 10
   retry_backoff_s: 2.0
 
-wifi:
+wifi:                    # off by default; enable on collectors with a radio
   enabled: true
   interface: wlan0
-  scan_interval_s: 60
-  ap_change_alert: true
+  scan_interval_s: 60      # link read interval; the radio is never scanned
+  ap_change_alert: true    # log AP changes at warning (always counted)
 
 bcast_mcast:
   enabled: true
