@@ -1,1 +1,5 @@
 dashboard/static/vendor/** -text
+# Signed-release golden fixtures: their exact bytes are the contract
+# (COLLECTOR-UPDATE-MANIFEST-V1), so no line-ending conversion on checkout.
+backend/api/internal/updatemanifest/testdata/** -text
+*.bin binary
