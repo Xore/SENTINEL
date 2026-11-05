@@ -128,9 +128,20 @@ async def test_wires_up_and_emits_heartbeat(monkeypatch, enrolled_pki_dir, capsy
     monkeypatch.setattr(main_module, "shutdown_meter_provider", shutdown_calls.append)
 
     stop_event = asyncio.Event()
-    asyncio.get_running_loop().call_later(0.05, stop_event.set)
 
-    await main(stop_event=stop_event)
+    async def stop_after_first_heartbeat() -> None:
+        # Stop on the event under test, not a fixed timer: start-up (spool,
+        # LMDB hot buffer) is far slower on a Windows runner than on Linux.
+        for _ in range(1000):
+            counter = fake_provider.meter.counters.get("sentinel_collector_heartbeat_total")
+            if counter is not None and counter.value >= 1:
+                break
+            await asyncio.sleep(0.01)
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_after_first_heartbeat())
+    await asyncio.wait_for(main(stop_event=stop_event), 30)
+    await stopper
     await asyncio.sleep(0.01)  # let the last fire-and-forget heartbeat land
 
     out = capsys.readouterr().out
