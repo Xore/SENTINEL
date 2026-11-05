@@ -257,11 +257,11 @@ class TestHostNetworkCheck:
             path.chmod(0o644)
 
     async def test_unsupported_platform_reports_failure(self, settings, tmp_path, monkeypatch):
-        monkeypatch.setattr("collector.checks.host_network.sys.platform", "win32")
+        monkeypatch.setattr("collector.checks.host_network.sys.platform", "darwin")
         check = HostNetworkCheck(settings, meter=None, net_dev_path=str(tmp_path / "net_dev"))
         result = await check.run()
         assert result.ok is False
-        assert "win32" in result.error
+        assert "darwin" in result.error
 
     async def test_slow_read_is_cancellable(self, settings, monkeypatch):
         check = HostNetworkCheck(settings, meter=None)

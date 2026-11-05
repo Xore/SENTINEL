@@ -12,7 +12,7 @@ import sys
 import structlog
 from opentelemetry.metrics import Meter
 
-from collector.checks import BaseCheck, CheckResult
+from collector.checks import BaseCheck, CheckResult, host_windows
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
 
@@ -51,6 +51,17 @@ def _read_meminfo(path: str) -> dict[str, int]:
         return _parse_meminfo(f.read())
 
 
+def _total_and_available(fields: dict[str, int]) -> tuple[int, int]:
+    """`(MemTotal, available)` in kB from parsed `/proc/meminfo`, falling
+    back to Free+Buffers+Cached on kernels without `MemAvailable`."""
+    if "MemTotal" not in fields:
+        raise ValueError("/proc/meminfo missing MemTotal")
+    if "MemAvailable" in fields:
+        return fields["MemTotal"], fields["MemAvailable"]
+    available = fields.get("MemFree", 0) + fields.get("Buffers", 0) + fields.get("Cached", 0)
+    return fields["MemTotal"], available
+
+
 class HostMemoryCheck(BaseCheck):
     """Memory used-ratio from `/proc/meminfo`.
 
@@ -87,29 +98,22 @@ class HostMemoryCheck(BaseCheck):
         return super().is_enabled() and self.config.host.enabled and self.config.host.memory
 
     async def run(self) -> CheckResult:
-        if sys.platform != "linux":
-            return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
-
         try:
-            fields = await run_in_thread(_read_meminfo, self._meminfo_path)
-            if "MemTotal" not in fields:
-                raise ValueError("/proc/meminfo missing MemTotal")
-            total_kb = fields["MemTotal"]
-            if "MemAvailable" in fields:
-                available_kb = fields["MemAvailable"]
-            else:
-                available_kb = (
-                    fields.get("MemFree", 0) + fields.get("Buffers", 0) + fields.get("Cached", 0)
+            if sys.platform == "linux":
+                total, available = _total_and_available(
+                    await run_in_thread(_read_meminfo, self._meminfo_path)
                 )
-            if total_kb <= 0:
-                raise ValueError(f"non-positive MemTotal: {total_kb}")
-            if available_kb > total_kb:
-                # Impossible on a healthy kernel; clamping it to a 0.0 used
+            elif sys.platform == "win32":
+                total, available = await run_in_thread(host_windows.read_memory)
+            else:
+                return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
+            if total <= 0:
+                raise ValueError(f"non-positive total memory: {total}")
+            if available > total:
+                # Impossible on a healthy host; clamping it to a 0.0 used
                 # ratio would report a comfortably idle host instead of a
                 # broken reading.
-                raise ValueError(
-                    f"available memory {available_kb} kB exceeds MemTotal {total_kb} kB"
-                )
+                raise ValueError(f"available memory {available} exceeds total {total}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires.
@@ -119,7 +123,7 @@ class HostMemoryCheck(BaseCheck):
             # only the bounded exception type.
             return CheckResult(ok=False, error=type(exc).__name__)
 
-        used_ratio = 1.0 - (available_kb / total_kb)
+        used_ratio = 1.0 - (available / total)
         if self._used_ratio is not None:
             self._used_ratio.set(used_ratio)
         return CheckResult(ok=True, metrics={"memory_used_ratio": used_ratio}, labels={})

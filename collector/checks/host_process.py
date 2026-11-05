@@ -29,7 +29,7 @@ from typing import NamedTuple
 import structlog
 from opentelemetry.metrics import Meter
 
-from collector.checks import BaseCheck, CheckResult
+from collector.checks import BaseCheck, CheckResult, host_windows
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
 from collector.validation import validate_process_name, validate_target_id
@@ -114,12 +114,17 @@ class HostProcessCheck(BaseCheck):
             self._running.set(value, attributes={"target_id": self.target_id})
 
     async def run(self) -> CheckResult:
-        if sys.platform != "linux":
-            return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
-
         labels = {"target_id": self.target_id}
         try:
-            scan = await run_in_thread(_scan_for_process, self._proc_root, self._process_name)
+            if sys.platform == "linux":
+                scan = await run_in_thread(_scan_for_process, self._proc_root, self._process_name)
+            elif sys.platform == "win32":
+                found, unreadable = await run_in_thread(
+                    host_windows.scan_for_process, self._process_name
+                )
+                scan = ProcessScan(found=found, unreadable=unreadable)
+            else:
+                return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires.

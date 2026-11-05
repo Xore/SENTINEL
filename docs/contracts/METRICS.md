@@ -134,8 +134,11 @@ The host configuration contract (`host:` section, `HOST__*` env vars) is:
   structured logs.
 - `process_running` is `0` only when every PID was inspectable;
   `service_active` is `0` only for a state `systemctl` actually reported.
-- Non-Linux hosts degrade the `/proc`- and systemd-based checks to a failed
-  run; disk usage works on every platform.
+- Linux reads `/proc` and systemd; Windows (a development platform) reads the
+  same quantities through a Windows-only `psutil` and emits identical
+  families, except the load averages, which Windows does not have
+  (ADR 0015). Any other platform degrades these checks to a failed run; disk
+  usage works everywhere.
 
 Identifier rules (`target_id`, interface, process, unit and path bounds) live
 in one module, `collector/validation.py`, used by both configuration loading

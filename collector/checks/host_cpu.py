@@ -13,7 +13,7 @@ import sys
 import structlog
 from opentelemetry.metrics import Meter
 
-from collector.checks import BaseCheck, CheckResult
+from collector.checks import BaseCheck, CheckResult, host_windows
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
 
@@ -81,7 +81,7 @@ class HostCpuCheck(BaseCheck):
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
         self._proc_stat_path = proc_stat_path
-        self._prev: tuple[int, int] | None = None
+        self._prev: tuple[float, float] | None = None
         self._utilization = (
             meter.create_gauge(
                 "sentinel_collector_host_cpu_utilization_ratio",
@@ -96,11 +96,13 @@ class HostCpuCheck(BaseCheck):
         return super().is_enabled() and self.config.host.enabled and self.config.host.cpu
 
     async def run(self) -> CheckResult:
-        if sys.platform != "linux":
-            return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
-
         try:
-            idle, total = await run_in_thread(_read_cpu_jiffies, self._proc_stat_path)
+            if sys.platform == "linux":
+                idle, total = await run_in_thread(_read_cpu_jiffies, self._proc_stat_path)
+            elif sys.platform == "win32":
+                idle, total = await run_in_thread(host_windows.read_cpu_times)
+            else:
+                return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires.

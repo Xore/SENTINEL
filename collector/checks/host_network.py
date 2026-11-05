@@ -17,7 +17,7 @@ import time
 import structlog
 from opentelemetry.metrics import Meter
 
-from collector.checks import BaseCheck, CheckResult
+from collector.checks import BaseCheck, CheckResult, host_windows
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
 from collector.validation import validate_interface
@@ -107,13 +107,17 @@ class HostNetworkCheck(BaseCheck):
         return super().is_enabled() and self.config.host.enabled
 
     async def run(self) -> CheckResult:
-        if sys.platform != "linux":
-            return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
-
         try:
-            rx_bytes, tx_bytes = await run_in_thread(
-                _read_interface_counters, self._net_dev_path, self.interface
-            )
+            if sys.platform == "linux":
+                rx_bytes, tx_bytes = await run_in_thread(
+                    _read_interface_counters, self._net_dev_path, self.interface
+                )
+            elif sys.platform == "win32":
+                rx_bytes, tx_bytes = await run_in_thread(
+                    host_windows.read_interface_counters, self.interface
+                )
+            else:
+                return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires.

@@ -32,8 +32,9 @@ import sys
 import structlog
 from opentelemetry.metrics import Meter
 
-from collector.checks import BaseCheck, CheckResult
+from collector.checks import BaseCheck, CheckResult, host_windows
 from collector.config import CollectorSettings
+from collector.utils.thread_pool import run_in_thread
 from collector.validation import validate_service_name, validate_target_id
 
 log = structlog.get_logger()
@@ -166,12 +167,19 @@ class HostServiceCheck(BaseCheck):
             self._active.set(value, attributes={"target_id": self.target_id})
 
     async def run(self) -> CheckResult:
-        if sys.platform != "linux":
-            return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
-
         labels = {"target_id": self.target_id}
         try:
-            state = await _query_service_state(self._service_name, timeout_s=self._timeout_s)
+            if sys.platform == "linux":
+                state = await _query_service_state(self._service_name, timeout_s=self._timeout_s)
+                active = state == ACTIVE_STATE
+            elif sys.platform == "win32":
+                state = await asyncio.wait_for(
+                    run_in_thread(host_windows.query_service_state, self._service_name),
+                    timeout=self._timeout_s,
+                )
+                active = state == host_windows.RUNNING_STATE
+            else:
+                return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires —
@@ -187,7 +195,7 @@ class HostServiceCheck(BaseCheck):
                 ok=False, labels=labels, error=f"{self.target_id}: {type(exc).__name__}"
             )
 
-        if state == ACTIVE_STATE:
+        if active:
             self._record(1.0)
             return CheckResult(ok=True, metrics={"service_active": 1.0}, labels=labels)
         self._record(0.0)
