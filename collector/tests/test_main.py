@@ -183,15 +183,20 @@ async def test_broken_check_is_contained_and_shutdown_still_runs(
     monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
     monkeypatch.setattr(main_module, "shutdown_meter_provider", shutdown_calls.append)
 
+    stop_event = asyncio.Event()
+
     class _BrokenHeartbeat(main_module._HeartbeatCheck):  # pylint: disable=protected-access
         async def run(self):
+            # Stop on the event under test, not a fixed timer: start-up (spool,
+            # LMDB hot buffer) is far slower on a Windows runner than on Linux.
+            # The scheduler logs the exception in this same task step, before
+            # main() can observe the stop.
+            stop_event.set()
             raise RuntimeError("boom")
 
     monkeypatch.setattr(main_module, "_HeartbeatCheck", _BrokenHeartbeat)
 
-    stop_event = asyncio.Event()
-    asyncio.get_running_loop().call_later(0.05, stop_event.set)
-    await main(stop_event=stop_event)  # must not raise
+    await asyncio.wait_for(main(stop_event=stop_event), 30)  # must not raise
 
     assert shutdown_calls == [fake_provider]
     out = capsys.readouterr().out
