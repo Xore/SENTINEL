@@ -20,6 +20,7 @@ from collector.checks.net_dns import DnsCheck
 from collector.checks.net_http import HttpCheck
 from collector.checks.net_icmp import IcmpCheck
 from collector.checks.net_latency import LatencyCheck
+from collector.checks.net_mtr import MtrCheck
 from collector.checks.net_tcp import TcpCheck
 from collector.checks.net_wifi import WifiCheck
 from collector.config import load_settings
@@ -183,20 +184,27 @@ async def test_broken_check_is_contained_and_shutdown_still_runs(
     monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
     monkeypatch.setattr(main_module, "shutdown_meter_provider", shutdown_calls.append)
 
-    stop_event = asyncio.Event()
+    ran = asyncio.Event()
 
     class _BrokenHeartbeat(main_module._HeartbeatCheck):  # pylint: disable=protected-access
         async def run(self):
-            # Stop on the event under test, not a fixed timer: start-up (spool,
-            # LMDB hot buffer) is far slower on a Windows runner than on Linux.
-            # The scheduler logs the exception in this same task step, before
-            # main() can observe the stop.
-            stop_event.set()
+            ran.set()
             raise RuntimeError("boom")
 
     monkeypatch.setattr(main_module, "_HeartbeatCheck", _BrokenHeartbeat)
 
-    await asyncio.wait_for(main(stop_event=stop_event), 30)  # must not raise
+    stop_event = asyncio.Event()
+
+    async def stop_after_the_broken_run() -> None:
+        # Stop on the event under test, not a fixed timer (slow Windows
+        # start-up; see test_wires_up_and_emits_heartbeat).
+        await asyncio.wait_for(ran.wait(), 30)
+        await asyncio.sleep(0.05)  # let the scheduler log the contained failure
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_after_the_broken_run())
+    await asyncio.wait_for(main(stop_event=stop_event), 40)  # must not raise
+    await stopper
 
     assert shutdown_calls == [fake_provider]
     out = capsys.readouterr().out
@@ -645,3 +653,16 @@ def test_wifi_check_is_built_only_when_enabled():
     [wifi] = [c for c in main_module._build_checks(on, None, log, semaphore=None)  # pylint: disable=protected-access
               if isinstance(c, WifiCheck)]
     assert wifi.interface == "wlan1"
+
+
+def test_mtr_checks_are_built_per_target():
+    """#38: one MtrCheck per configured target."""
+    settings = load_settings(
+        collector_id="node-1",
+        mtr={"targets": [{"target_id": "isp", "host": "192.0.2.1"},
+                         {"target_id": "dns", "host": "192.0.2.53"}]},
+    )
+    log = main_module.structlog.get_logger()
+    built = [c for c in main_module._build_checks(settings, None, log, semaphore=None)  # pylint: disable=protected-access
+             if isinstance(c, MtrCheck)]
+    assert [c.target.target_id for c in built] == ["isp", "dns"]

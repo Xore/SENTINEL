@@ -27,6 +27,7 @@ from collector.checks.net_dns import DnsCheck
 from collector.checks.net_http import HttpCheck
 from collector.checks.net_icmp import IcmpCheck
 from collector.checks.net_latency import LatencyCheck
+from collector.checks.net_mtr import MtrCheck
 from collector.checks.net_tcp import TcpCheck
 from collector.checks.net_wifi import WifiCheck
 from collector.config import CollectorSettings, ConfigError, install_sighup_reload, load_settings
@@ -212,6 +213,41 @@ def _build_host_checks(
     return checks
 
 
+def _build_network_checks(
+    settings: CollectorSettings,
+    meter: Meter | None,
+    *,
+    semaphore: asyncio.Semaphore | None,
+) -> list[BaseCheck]:
+    """One check per target in each enabled network probe family."""
+    checks: list[BaseCheck] = []
+    if settings.wifi.enabled:
+        checks.append(WifiCheck(settings, meter, semaphore=semaphore))
+    if settings.icmp.enabled:
+        checks += [
+            IcmpCheck(settings, meter, t, semaphore=semaphore) for t in settings.icmp.targets
+        ]
+    if settings.mtr.enabled:
+        checks += [MtrCheck(settings, meter, t, semaphore=semaphore) for t in settings.mtr.targets]
+    if settings.tcp.enabled:
+        checks += [TcpCheck(settings, meter, t, semaphore=semaphore) for t in settings.tcp.targets]
+    if settings.http.enabled:
+        checks += [
+            HttpCheck(settings, meter, t, semaphore=semaphore) for t in settings.http.targets
+        ]
+    if settings.dns.enabled:
+        checks += [
+            DnsCheck(settings, meter, target, record_type, semaphore=semaphore)
+            for target in settings.dns.targets
+            for record_type in settings.dns.record_types
+        ]
+    if settings.latency.enabled:
+        checks += [
+            LatencyCheck(settings, meter, t, semaphore=semaphore) for t in settings.latency.targets
+        ]
+    return checks
+
+
 def _build_checks(
     settings: CollectorSettings,
     meter: Meter | None,
@@ -226,32 +262,7 @@ def _build_checks(
         _HeartbeatCheck(settings, meter, log, semaphore=semaphore, on_beat=on_heartbeat)
     ]
 
-    if settings.wifi.enabled:
-        checks.append(WifiCheck(settings, meter, semaphore=semaphore))
-
-    if settings.icmp.enabled:
-        for icmp_target in settings.icmp.targets:
-            checks.append(IcmpCheck(settings, meter, icmp_target, semaphore=semaphore))
-
-    if settings.tcp.enabled:
-        for tcp_target in settings.tcp.targets:
-            checks.append(TcpCheck(settings, meter, tcp_target, semaphore=semaphore))
-
-    if settings.http.enabled:
-        for http_target in settings.http.targets:
-            checks.append(HttpCheck(settings, meter, http_target, semaphore=semaphore))
-
-    if settings.dns.enabled:
-        for dns_target in settings.dns.targets:
-            for record_type in settings.dns.record_types:
-                checks.append(
-                    DnsCheck(settings, meter, dns_target, record_type, semaphore=semaphore)
-                )
-
-    if settings.latency.enabled:
-        for latency_target in settings.latency.targets:
-            checks.append(LatencyCheck(settings, meter, latency_target, semaphore=semaphore))
-
+    checks.extend(_build_network_checks(settings, meter, semaphore=semaphore))
     checks.extend(_build_host_checks(settings, meter, semaphore=semaphore))
     return checks
 

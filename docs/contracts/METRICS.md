@@ -30,7 +30,8 @@ Ingest rejects missing or identity-conflicting attributes.
 Allowed common labels are enumerated values or controlled identifiers:
 `target_id`, `interface`, `check`, `metric_group`, `state`, `protocol`,
 `record_type`, `site_id`, and `collector_id`, plus the family-specific
-enums `reason` and `component` documented beside their families. `record_type` is restricted to
+enums `reason` and `component` and the bounded MTR `hop` index, each
+documented beside its family. `record_type` is restricted to
 the configured DNS allow-list; it is never arbitrary response data.
 
 Forbidden labels include:
@@ -192,6 +193,47 @@ Label and unit decisions:
   after a disconnect. Re-associating with the same AP is not a change.
   `ap_change_alert` chooses whether the change logs at warning or info; it
   is counted either way.
+
+## Phase C6 MTR families
+
+Native raw-ICMP hop tracing to each `mtr:` target (#38; Linux,
+`CAP_NET_RAW`; scan level 2). No external `mtr`/`traceroute` binary.
+
+| Metric | Type | Unit | Extra labels | Cardinality |
+|---|---|---|---|---:|
+| `sentinel_collector_mtr_hop_rtt_seconds` | gauge | seconds | `target_id`, `hop` | <= 8 x 32/collector |
+| `sentinel_collector_mtr_hop_loss_ratio` | gauge | `1` | `target_id`, `hop` | <= 8 x 32/collector |
+| `sentinel_collector_mtr_destination_reached` | gauge | `1` | `target_id` | <= 8/collector |
+| `sentinel_collector_mtr_hop_count` | gauge | `1` | `target_id` | <= 8/collector |
+| `sentinel_collector_mtr_path_changes_total` | counter | `1` | `target_id` | <= 8/collector |
+
+**Label decision.** The per-hop label is `hop`, the TTL index as a decimal
+string (`"1"` … `"32"`). It is bounded because `mtr.max_hops` is capped at
+32 and `mtr.targets` at 8, so each per-hop family has at most 256 series.
+A hop **address** is unbounded (any router, any reroute) and is **never a
+label**:
+
+- route changes are `path_changes_total`;
+- the hop list appears only in the `mtr.path_changed` log line;
+- MTR targets use the ICMP target shape, so the operator's `target_id`
+  (never the host) is the target label.
+
+Semantics:
+
+- `hop_rtt_seconds` is the mean RTT of the answered probes at that TTL. It
+  is absent for a hop that answered none. `hop_loss_ratio` is the share of
+  that TTL's `probes_per_hop` probes left unanswered.
+- Intermediate routers often rate-limit ICMP Time Exceeded, so loss at a
+  middle hop with none at the destination is **not** forward-path loss.
+- A trace ends at the first TTL the destination answers, or at a
+  Destination Unreachable. `hop_count` is reported only when the
+  destination was reached.
+- A path change is a different hop count, or a hop answering from a
+  different address than the last one known there. A silent hop is unknown,
+  not a change, so rate limiting does not raise false changes. Unreached
+  traces never count.
+- All gauges are observable and report only the latest trace while it is at
+  most two `mtr.interval_s` old. A failed trace clears them.
 
 ## Phase 4 spool families
 
