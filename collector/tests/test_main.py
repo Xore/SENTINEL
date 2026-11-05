@@ -183,15 +183,27 @@ async def test_broken_check_is_contained_and_shutdown_still_runs(
     monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
     monkeypatch.setattr(main_module, "shutdown_meter_provider", shutdown_calls.append)
 
+    ran = asyncio.Event()
+
     class _BrokenHeartbeat(main_module._HeartbeatCheck):  # pylint: disable=protected-access
         async def run(self):
+            ran.set()
             raise RuntimeError("boom")
 
     monkeypatch.setattr(main_module, "_HeartbeatCheck", _BrokenHeartbeat)
 
     stop_event = asyncio.Event()
-    asyncio.get_running_loop().call_later(0.05, stop_event.set)
-    await main(stop_event=stop_event)  # must not raise
+
+    async def stop_after_the_broken_run() -> None:
+        # Stop on the event under test, not a fixed timer (slow Windows
+        # start-up; see test_wires_up_and_emits_heartbeat).
+        await asyncio.wait_for(ran.wait(), 30)
+        await asyncio.sleep(0.05)  # let the scheduler log the contained failure
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_after_the_broken_run())
+    await asyncio.wait_for(main(stop_event=stop_event), 40)  # must not raise
+    await stopper
 
     assert shutdown_calls == [fake_provider]
     out = capsys.readouterr().out
