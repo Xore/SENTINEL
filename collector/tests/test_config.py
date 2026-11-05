@@ -449,3 +449,22 @@ class TestSpoolConfig:
         s = load_settings()
         assert s.spool.enabled is False
         assert s.spool.max_age_s == 3600
+
+
+class TestHotBufferConfig:
+    """#35: the recent-sample window's bounds."""
+
+    def test_defaults(self, tmp_path):
+        s = load_settings(collector_id="c1", data_dir=str(tmp_path))
+        assert s.hot.enabled is True
+        assert s.hot.window_s == 1800
+        assert s.hot_path() == str(tmp_path / "hot.lmdb")
+
+    @pytest.mark.parametrize(
+        "override",
+        [{"window_s": 3601}, {"map_size_bytes": 1000}, {"map_size_bytes": 300 * 1024 * 1024},
+         {"max_records": 0}],
+    )
+    def test_out_of_bounds_values_are_rejected(self, override):
+        with pytest.raises(ConfigError):
+            load_settings(collector_id="c1", hot=override)

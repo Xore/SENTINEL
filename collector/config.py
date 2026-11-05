@@ -493,6 +493,22 @@ SPOOL_MAX_AGE_S = 24 * 60 * 60
 SPOOL_MAX_BYTES = 200 * 1024 * 1024
 
 
+HOT_MAX_WINDOW_S = 60 * 60
+HOT_MAX_MAP_BYTES = 256 * 1024 * 1024
+
+
+class HotBufferConfig(BaseModel):
+    """The local recent-sample window (#35): the last `window_s` of exported
+    data points, for on-site recall without the hub. Not a delivery path —
+    outage durability is the spool's job."""
+
+    enabled: bool = True
+    path: str | None = None
+    window_s: int = Field(default=30 * 60, gt=0, le=HOT_MAX_WINDOW_S)
+    map_size_bytes: int = Field(default=64 * 1024 * 1024, ge=1024 * 1024, le=HOT_MAX_MAP_BYTES)
+    max_records: int = Field(default=200_000, gt=0)
+
+
 class SpoolConfig(BaseModel):
     """Failed OTLP exports are written here and replayed oldest-first.
 
@@ -568,6 +584,7 @@ class CollectorSettings(BaseSettings):
     latency: LatencyConfig = LatencyConfig()
     host: HostConfig = HostConfig()
     spool: SpoolConfig = SpoolConfig()
+    hot: HotBufferConfig = HotBufferConfig()
     log_level: str = "INFO"
     data_dir: str = "/var/lib/analyselaptop/data"
     # Shared semaphore size capping total concurrent check network operations
@@ -589,6 +606,10 @@ class CollectorSettings(BaseSettings):
         env_nested_delimiter="__",
         extra="ignore",
     )
+
+    def hot_path(self) -> str:
+        """Where the recent-sample LMDB environment lives on disk."""
+        return self.hot.path or os.path.join(self.data_dir, "hot.lmdb")
 
     def spool_path(self) -> str:
         """Where the durable export spool lives on disk."""

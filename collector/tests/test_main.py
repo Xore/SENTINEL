@@ -472,7 +472,7 @@ async def test_main_spools_under_data_dir_and_degrades_when_unavailable(
     seen_spool = []
     fake_provider = _FakeMeterProvider()
 
-    def _build(settings, *, spool=None):  # pylint: disable=unused-argument
+    def _build(settings, *, spool=None, hot=None):  # pylint: disable=unused-argument
         seen_spool.append(spool)
         return fake_provider
 
@@ -502,7 +502,7 @@ async def test_main_with_spool_disabled_builds_no_spool(monkeypatch, enrolled_pk
     seen_spool = []
     fake_provider = _FakeMeterProvider()
 
-    def _build(settings, *, spool=None):  # pylint: disable=unused-argument
+    def _build(settings, *, spool=None, hot=None):  # pylint: disable=unused-argument
         seen_spool.append(spool)
         return fake_provider
 
@@ -570,3 +570,46 @@ async def test_main_finishes_an_interrupted_certificate_swap(monkeypatch, enroll
 
     assert await main(stop_event=stop_event) is None
     assert not list(enrolled_pki_dir.glob("*.new"))
+
+
+async def test_main_opens_the_hot_buffer_under_data_dir(monkeypatch, enrolled_pki_dir, tmp_path):
+    """#35: the recent-sample buffer lives at <data_dir>/hot.lmdb."""
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    seen = []
+    fake_provider = _FakeMeterProvider()
+
+    def _build(settings, *, spool=None, hot=None):  # pylint: disable=unused-argument
+        seen.append(hot)
+        return fake_provider
+
+    monkeypatch.setattr(main_module, "build_meter_provider", _build)
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.03, stop_event.set)
+    await main(stop_event=stop_event)
+
+    [hot] = seen
+    assert hot is not None and hot.path == str(tmp_path / "data" / "hot.lmdb")
+    assert "sentinel_collector_hot_buffer_records" in fake_provider.meter.observables
+
+
+async def test_main_without_the_hot_buffer(monkeypatch, enrolled_pki_dir):
+    monkeypatch.setenv("COLLECTOR_ID", "node-1")
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    monkeypatch.setenv("HOT__ENABLED", "false")
+    seen = []
+    fake_provider = _FakeMeterProvider()
+
+    def _build(settings, *, spool=None, hot=None):  # pylint: disable=unused-argument
+        seen.append(hot)
+        return fake_provider
+
+    monkeypatch.setattr(main_module, "build_meter_provider", _build)
+    monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
+    monkeypatch.setattr(main_module, "shutdown_meter_provider", lambda provider: None)
+    stop_event = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.03, stop_event.set)
+    await main(stop_event=stop_event)
+    assert seen == [None]

@@ -39,6 +39,8 @@ from collector.pki.renew import (
     seconds_remaining,
 )
 from collector.scheduler import run_scheduler
+from collector.store.hot import HotBuffer
+from collector.store.hot import register_metrics as register_hot_metrics
 from collector.transport.otlp import (
     build_meter_provider,
     build_replay_sender,
@@ -297,6 +299,27 @@ async def _open_spool(
     )
 
 
+async def _open_hot_buffer(
+    settings: CollectorSettings, log: structlog.BoundLogger
+) -> HotBuffer | None:
+    """Open the recent-sample buffer, or `None`. It is recall only, so any
+    failure costs local history, never delivery."""
+    if not settings.hot.enabled:
+        return None
+    path = settings.hot_path()
+    try:
+        return await asyncio.to_thread(
+            HotBuffer.open_or_rebuild,
+            path,
+            window_s=settings.hot.window_s,
+            map_size_bytes=settings.hot.map_size_bytes,
+            max_records=settings.hot.max_records,
+        )
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        log.error("hot_buffer.unavailable", path=path, error_type=type(exc).__name__)
+        return None
+
+
 def _replay_policy(settings: CollectorSettings) -> ReplayPolicy:
     return ReplayPolicy(
         batch_size=settings.spool.batch_size,
@@ -314,14 +337,18 @@ class _Export:
     provider: Any
     meter: Meter
     spool: MetricSpool | None = None
+    hot: HotBuffer | None = None
     sender: GrpcSender | None = None
     replayer: Replayer | None = None
 
     @classmethod
     async def open(cls, settings: CollectorSettings, log: structlog.BoundLogger) -> _Export:
         spool = await _open_spool(settings, log)
-        provider = build_meter_provider(settings, spool=spool)
-        export = cls(provider=provider, meter=get_meter(provider), spool=spool)
+        hot = await _open_hot_buffer(settings, log)
+        provider = build_meter_provider(settings, spool=spool, hot=hot)
+        export = cls(provider=provider, meter=get_meter(provider), spool=spool, hot=hot)
+        if hot is not None:
+            register_hot_metrics(export.meter, hot)
         if spool is not None:
             spool.register_metrics(export.meter)
             export.sender = build_replay_sender(settings)
@@ -337,6 +364,8 @@ class _Export:
             self.sender.close()
         if self.spool is not None:
             await asyncio.to_thread(self.spool.queue.close)
+        if self.hot is not None:
+            await asyncio.to_thread(self.hot.close)
 
 
 def _health_monitor(settings: CollectorSettings, spool: MetricSpool | None) -> HealthMonitor:

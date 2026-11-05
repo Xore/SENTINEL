@@ -122,3 +122,16 @@ def test_replay_sender_targets_the_backend(otlp_settings):
 
     sender = build_replay_sender(otlp_settings)
     sender.close()
+
+
+def test_hot_buffer_is_the_outermost_exporter(otlp_settings, tmp_path):
+    """#35: every batch is recorded locally whatever its delivery fate."""
+    from collector.store.hot import HotBuffer, HotBufferExporter
+
+    hot = HotBuffer.open_or_rebuild(str(tmp_path / "hot.lmdb"))
+    provider = build_meter_provider(otlp_settings, hot=hot)
+    try:
+        assert isinstance(_exporter_of(provider), HotBufferExporter)
+    finally:
+        shutdown_meter_provider(provider)
+        hot.close()

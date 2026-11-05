@@ -13,6 +13,7 @@ from opentelemetry.sdk.resources import Resource
 
 import collector
 from collector.config import CollectorSettings
+from collector.store.hot import HotBuffer, HotBufferExporter
 from collector.transport.mtls import load_channel_credentials
 from collector.transport.spool import GrpcSender, MetricSpool, SpoolingMetricExporter
 
@@ -23,12 +24,16 @@ SERVICE_NAME = "sentinel-collector"
 
 
 def build_meter_provider(
-    settings: CollectorSettings, *, spool: MetricSpool | None = None
+    settings: CollectorSettings,
+    *,
+    spool: MetricSpool | None = None,
+    hot: HotBuffer | None = None,
 ) -> MeterProvider:
     """Build a MeterProvider that exports via OTLP/gRPC with mTLS to `backend.url`.
 
     With `spool`, an export the hub does not accept is committed to the spool
-    instead of being dropped.
+    instead of being dropped. With `hot`, every batch is also recorded in the
+    recent-sample hot buffer.
 
     Raises `collector.transport.mtls.MtlsCredentialError` if the collector
     has not been enrolled yet (see `collector.pki.enroll.ensure_enrolled`).
@@ -39,6 +44,9 @@ def build_meter_provider(
     )
     if spool is not None:
         exporter = SpoolingMetricExporter(exporter, spool)
+    if hot is not None:
+        # Outermost: every batch is recorded locally whatever its delivery fate.
+        exporter = HotBufferExporter(exporter, hot)
     reader = PeriodicExportingMetricReader(exporter)
     resource = Resource.create(
         {
