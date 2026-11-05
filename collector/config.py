@@ -163,14 +163,6 @@ class WifiConfig(BaseModel):
         return validate_interface(value)
 
 
-class MtrConfig(BaseModel):
-    enabled: bool = True
-    targets: list[str] = Field(default_factory=list)
-    max_hops: int = Field(default=30, ge=1, le=255)
-    probes_per_hop: int = Field(default=3, ge=1)
-    interval_s: int = Field(default=300, gt=0)
-
-
 class BcastMcastConfig(BaseModel):
     enabled: bool = True
     interface: str = "eth0"
@@ -200,6 +192,32 @@ class IcmpTarget(BaseModel):
     @classmethod
     def _validate_host_field(cls, value: str) -> str:
         return _validate_icmp_host(value)
+
+
+MTR_MAX_TARGETS = 8
+MTR_MAX_HOPS = 32
+
+
+class MtrConfig(BaseModel):
+    """Hop tracing (#38). Targets use the ICMP target shape, so only the
+    operator's `target_id` (never the host) can become a label; the hop
+    *index* is the per-hop label, bounded by `max_hops`. Together the caps
+    bound each per-hop family at MTR_MAX_TARGETS x MTR_MAX_HOPS series."""
+
+    enabled: bool = True
+    targets: list[IcmpTarget] = Field(default_factory=list)
+    max_hops: int = Field(default=30, ge=1, le=MTR_MAX_HOPS)
+    probes_per_hop: int = Field(default=3, ge=1, le=10)
+    interval_s: int = Field(default=300, ge=60)
+    # How long one probe round waits for its replies.
+    timeout_s: float = Field(default=1.0, gt=0, le=5)
+
+    @field_validator("targets")
+    @classmethod
+    def _validate_targets_field(cls, value: list[IcmpTarget]) -> list[IcmpTarget]:
+        if len(value) > MTR_MAX_TARGETS:
+            raise ValueError(f"mtr targets: at most {MTR_MAX_TARGETS} allowed, got {len(value)}")
+        return _validate_target_list(value, "mtr")
 
 
 class IcmpConfig(BaseModel):

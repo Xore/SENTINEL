@@ -20,6 +20,7 @@ from collector.checks.net_dns import DnsCheck
 from collector.checks.net_http import HttpCheck
 from collector.checks.net_icmp import IcmpCheck
 from collector.checks.net_latency import LatencyCheck
+from collector.checks.net_mtr import MtrCheck
 from collector.checks.net_tcp import TcpCheck
 from collector.checks.net_wifi import WifiCheck
 from collector.config import load_settings
@@ -638,3 +639,16 @@ def test_wifi_check_is_built_only_when_enabled():
     [wifi] = [c for c in main_module._build_checks(on, None, log, semaphore=None)  # pylint: disable=protected-access
               if isinstance(c, WifiCheck)]
     assert wifi.interface == "wlan1"
+
+
+def test_mtr_checks_are_built_per_target():
+    """#38: one MtrCheck per configured target."""
+    settings = load_settings(
+        collector_id="node-1",
+        mtr={"targets": [{"target_id": "isp", "host": "192.0.2.1"},
+                         {"target_id": "dns", "host": "192.0.2.53"}]},
+    )
+    log = main_module.structlog.get_logger()
+    built = [c for c in main_module._build_checks(settings, None, log, semaphore=None)  # pylint: disable=protected-access
+             if isinstance(c, MtrCheck)]
+    assert [c.target.target_id for c in built] == ["isp", "dns"]
