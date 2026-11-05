@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import os
 import threading
 from concurrent import futures
 from datetime import UTC, datetime, timedelta
@@ -189,6 +190,7 @@ def test_store_on_a_broken_queue_reports_failure(tmp_path):
     assert spool.counters.get("dropped", "store_error") == 1
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission semantics required")
 def test_open_spool_queue_creates_a_private_directory(tmp_path):
     path = tmp_path / "data" / "spool" / "metrics.sqlite3"
     queue = open_spool_queue(str(path), max_bytes=1 << 20, max_records=10)

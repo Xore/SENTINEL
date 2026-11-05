@@ -101,7 +101,7 @@ and `mtr-tiny` are Linux-only and not required on Windows.
 - **32-bit images** are supported for Phases 1–C12 but eBPF (Phase C13) is
   unavailable; the collector degrades gracefully.
 - SD card I/O is the main bottleneck — use a Class 10 / A1-rated card and ensure
-  `data_dir` (lmdb + sqlite3 cold store) is on the fastest available storage.
+  `data_dir` (the sqlite3 export spool and lmdb hot buffer) is on the fastest available storage.
 - `python3.12` may need backport installation on older Bookworm images:
 
 ```bash

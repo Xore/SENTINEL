@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import itertools
 import json
 import os
@@ -49,9 +50,11 @@ from opentelemetry.metrics import CallbackOptions, Meter, Observation
 from opentelemetry.sdk.metrics.export import (
     Gauge,
     Histogram,
+    HistogramDataPoint,
     MetricExporter,
     MetricExportResult,
     MetricsData,
+    NumberDataPoint,
     Sum,
 )
 
@@ -135,27 +138,19 @@ def samples_from(metrics_data: MetricsData) -> Iterator[Sample]:
                     continue
                 for point in data.data_points:
                     attributes = {str(k): str(v) for k, v in (point.attributes or {}).items()}
-                    if kind == "histogram":
-                        yield Sample(
-                            time_unix_nano=point.time_unix_nano,
-                            name=metric.name,
-                            unit=metric.unit or "",
-                            kind=kind,
-                            attributes=attributes,
-                            count=point.count,
-                            sum=point.sum,
-                            min=point.min,
-                            max=point.max,
+                    base = Sample(
+                        time_unix_nano=point.time_unix_nano,
+                        name=metric.name,
+                        unit=metric.unit or "",
+                        kind=kind,
+                        attributes=attributes,
+                    )
+                    if isinstance(point, HistogramDataPoint):
+                        yield dataclasses.replace(
+                            base, count=point.count, sum=point.sum, min=point.min, max=point.max
                         )
-                    else:
-                        yield Sample(
-                            time_unix_nano=point.time_unix_nano,
-                            name=metric.name,
-                            unit=metric.unit or "",
-                            kind=kind,
-                            attributes=attributes,
-                            value=point.value,
-                        )
+                    elif isinstance(point, NumberDataPoint):
+                        yield dataclasses.replace(base, value=point.value)
 
 
 class HotBuffer:

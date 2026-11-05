@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -10,7 +11,12 @@ from collector.tests.updater.helpers import GOLDEN_DIR, public_pem
 from collector.updater.manifest import ManifestError, key_id
 from collector.updater.trust_store import TrustStore, TrustStoreError
 
-UID = os.getuid()
+UID = os.getuid() if hasattr(os, "getuid") else 0
+
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the updater runs only on Linux field collectors"
+)
 
 
 def _store_dir(tmp_path, *keys):

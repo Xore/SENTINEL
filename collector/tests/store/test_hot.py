@@ -182,6 +182,7 @@ def test_unreadable_record_is_skipped(tmp_path):
     assert len(_buffer(tmp_path).query(since_ns=0)) == 1
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission semantics required")
 def test_buffer_lives_in_a_private_directory(tmp_path):
     path = tmp_path / "data" / "hot.lmdb"
     HotBuffer.open_or_rebuild(str(path), clock=_Clock()).close()

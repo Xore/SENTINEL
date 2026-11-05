@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import urllib.error
 from datetime import UTC, datetime
 
@@ -31,6 +32,11 @@ from collector.updater.manifest import ManifestError, key_id, parse_canonical
 from collector.updater.trust_store import TrustStore
 
 NOW = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
+
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the updater runs only on Linux field collectors"
+)
 
 
 class FakeFetcher:

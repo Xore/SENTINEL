@@ -190,6 +190,25 @@ Bounds and policy (`spool:` section, `SPOOL__*` env vars):
 - Logs name event IDs, counts and gRPC status-code names only, never payload
   bytes or server error text.
 
+## Phase 4 hot buffer families
+
+The recent-sample hot buffer (#35): an LMDB ring at `<data_dir>/hot.lmdb`
+holding every exported data point from the last `hot.window_s` (default
+30 minutes, at most 1 hour). It is recall only (`python -m
+collector.store.hot` shows it on site) and never part of delivery; a buffer
+that fails to open is rebuilt, and a failed write never fails an export.
+
+| Metric | Type | Unit | Extra labels | Cardinality |
+|---|---|---|---|---:|
+| `sentinel_collector_hot_buffer_records` | gauge | `1` | none | 1/collector |
+| `sentinel_collector_hot_buffer_bytes` | gauge | `By` | none | 1/collector |
+
+Bounds: records older than the window are pruned on every write, at most
+`hot.max_records` (default 200,000) are kept, and the LMDB map is fixed at
+`hot.map_size_bytes` (default 64 MB, at most 256 MB). When it fills, the
+oldest half is dropped until the write fits. Records carry only each
+point's own attributes, which this contract already bounds.
+
 ## Phase 5 health and certificate families
 
 The collector's self-assessed health (#34). All three are observable gauges

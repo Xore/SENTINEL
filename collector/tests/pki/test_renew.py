@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import ssl
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -212,6 +213,7 @@ def test_renew_url_defaults_beside_the_enroll_url():
 # ------------------------------------------------------------------ renew_once
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission semantics required")
 async def test_renew_installs_a_new_key_and_certificate(tmp_path, ca):
     settings = _settings(tmp_path)
     pki = _enrolled(tmp_path, ca, days=5)
@@ -327,6 +329,7 @@ async def test_renewal_over_real_mutual_tls(tmp_path, ca, monkeypatch):
     seen_peer: list[dict] = []
 
     async def handle(request: web.Request) -> web.Response:
+        assert request.transport is not None
         seen_peer.append(request.transport.get_extra_info("peercert"))
         payload = await request.json()
         cert = ca.sign_csr(payload["csr_pem"]).decode()
@@ -410,6 +413,7 @@ def test_recover_with_nothing_pending(tmp_path, ca):
     assert recover_pending(tmp_path / "not-yet-created") == "none"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission semantics required")
 def test_install_writes_matching_files(tmp_path, ca):
     pki = _enrolled(tmp_path, ca, days=5)
     key = ec.generate_private_key(ec.SECP256R1())

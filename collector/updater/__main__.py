@@ -111,7 +111,7 @@ def load_config(path: str = DEFAULT_CONFIG_PATH, *, owner_uid: int = 0) -> Updat
     """The config decides where the updater fetches from and what it may
     roll back to, so it gets the same ownership rule as the trust store."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError as exc:
         raise ConfigError(f"cannot open {path}: {exc.strerror}") from None
     try:

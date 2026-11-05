@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -20,6 +21,10 @@ from collector.updater.installer import (
     systemctl_runner,
 )
 from collector.updater.manifest import parse_canonical
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the updater runs only on Linux field collectors"
+)
 
 
 @pytest.fixture(name="private")

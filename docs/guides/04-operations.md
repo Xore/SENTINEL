@@ -132,27 +132,32 @@ openssl x509 -in /var/lib/analyselaptop/pki/collector.crt -noout -enddate
 
 ## Local buffer management
 
-The collector stores up to 24 h of metrics locally when the hub is unreachable
-(`lmdb` hot buffer + `sqlite3` cold store in `data_dir`).
+The collector keeps two local stores in `data_dir`:
+
+- the **export spool** (`spool/metrics.sqlite3`): exports the hub did not
+  accept, replayed when it is reachable again. Up to 24 h / 200 MB, oldest
+  dropped first. Watch `sentinel_collector_spool_oldest_age_seconds`.
+- the **hot buffer** (`hot.lmdb/`): the last 30 minutes of exported samples,
+  for looking at recent readings on site. Recall only; it never delays or
+  replaces delivery.
 
 ```bash
-# Check hot buffer size (lmdb)
-du -sh /var/lib/analyselaptop/data/hot.lmdb/
+# What did this collector measure recently? (works with the hub down)
+sudo -u analyselaptop python -m collector.store.hot --latest
+sudo -u analyselaptop python -m collector.store.hot --metric sentinel_collector_icmp_loss_ratio --minutes 10
 
-# Check cold store size (sqlite3)
-du -sh /var/lib/analyselaptop/data/cold.db
+# Sizes
+du -sh /var/lib/analyselaptop/data/spool/ /var/lib/analyselaptop/data/hot.lmdb/
 
-# If the hub has been unreachable for >24 h, the oldest samples are discarded.
-# No manual action needed — the ring buffer self-manages.
+# No manual pruning is needed: both stores enforce their own bounds.
 ```
 
 If disk space is critically low:
 ```bash
 systemctl stop analyselaptop-collector
-rm -rf /var/lib/analyselaptop/data/hot.lmdb
-rm -f /var/lib/analyselaptop/data/cold.db
+rm -rf /var/lib/analyselaptop/data/hot.lmdb      # recent-sample history only
+rm -rf /var/lib/analyselaptop/data/spool         # undelivered exports: the hub will see a gap
 systemctl start analyselaptop-collector
-# Note: all buffered history is lost; hub will see a gap
 ```
 
 ---

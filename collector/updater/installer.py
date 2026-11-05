@@ -27,11 +27,11 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import fcntl
 import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
@@ -87,8 +87,16 @@ def systemctl_runner(argv: list[str]) -> CommandResult:
     return CommandResult(returncode=completed.returncode, stdout=completed.stdout.strip())
 
 
+# The updater runs only on Linux field collectors (ADR 0006); Windows is a
+# development platform where the module must still import.
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+
+
 def _fsync_dir(path: str) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    if sys.platform == "win32":
+        return  # no directory handles to fsync
+    fd = os.open(path, os.O_RDONLY | _O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
@@ -157,6 +165,10 @@ class Installer:  # pylint: disable=too-many-instance-attributes
     @contextlib.contextmanager
     def locked(self) -> Iterator[None]:
         """Exclusive, non-blocking: a second updater run exits as busy."""
+        if sys.platform == "win32":
+            raise InstallError("unsupported_platform")
+        import fcntl  # pylint: disable=import-outside-toplevel
+
         os.makedirs(self.root, mode=0o755, exist_ok=True)
         fd = os.open(os.path.join(self.root, ".updater.lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
@@ -198,7 +210,7 @@ class Installer:  # pylint: disable=too-many-instance-attributes
         os.chmod(self.staging, 0o700)
         os.makedirs(self.releases, mode=0o755, exist_ok=True)
         partial = os.path.join(self.staging, f"{version}.{uuid.uuid4().hex}.partial")
-        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
         try:
             digest = hashlib.sha256()
             written = 0

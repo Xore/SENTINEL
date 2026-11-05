@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import os
 import ssl
+import sys
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -100,6 +101,8 @@ def needs_renewal(settings: CollectorSettings, now: datetime | None = None) -> b
 
 
 def _fsync_dir(path: Path) -> None:
+    if sys.platform == "win32":
+        return  # Windows has no directory handles to fsync
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try:
         os.fsync(fd)

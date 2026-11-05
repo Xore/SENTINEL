@@ -81,18 +81,20 @@ forces it (e.g. `scapy.AsyncSniffer`).
 
 ---
 
-## D5 — lmdb hot buffer + sqlite3 cold store, not in-memory only
+## D5 — durable sqlite3 export spool + lmdb recent-sample buffer, not in-memory only
 
-**Decision:** Metrics are buffered locally using `lmdb` (hot, last 30 min) and
-`sqlite3` (cold, up to 24 h) when the hub is unreachable.
+**Decision:** Exports the hub does not accept are kept in a `sqlite3` WAL
+spool (up to 24 h / 200 MB) and replayed when it is reachable again (#32).
+Separately, `lmdb` keeps the last 30 minutes of exported samples for on-site
+recall (#35); it is not a delivery path.
 
 **Rationale:**
 - OT sites frequently have unreliable WAN or inter-VLAN paths. An in-memory buffer
   is lost on process restart; a persistent buffer survives.
-- `lmdb` provides fast key-value writes with ACID guarantees and near-zero
-  read latency for the retry queue — appropriate for high-frequency metric samples.
-- `sqlite3` is Python stdlib (zero extra dependency) and WAL mode gives
-  concurrent read/write without locking the collector's main loop.
+- `sqlite3` is Python stdlib (zero extra dependency); WAL mode and a single
+  replay drainer keep delivery at-least-once without blocking the event loop.
+- `lmdb` gives near-zero read latency for "what did this collector see in
+  the last half hour", even with the hub down, without touching the spool.
 - 24 h of buffering at scan level 2 workload fits comfortably within 200 MB on
   any SD card used in production (NFR-05).
 
