@@ -11,12 +11,12 @@
 # compatible pair (verified with `pip check`).
 opentelemetry-sdk==1.45.2
 opentelemetry-exporter-otlp-proto-grpc==1.45.2
-grpcio==1.85.1
-grpcio-status==1.85.1
+grpcio==1.85.3
+grpcio-status==1.85.3
 
 # Config validation
-pydantic==2.14.3
-pydantic-settings==2.16.2
+pydantic==2.14.4
+pydantic-settings==2.16.3
 PyYAML==6.0.3
 
 # HTTP probing
