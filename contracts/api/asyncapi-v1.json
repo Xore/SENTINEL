@@ -1,0 +1,258 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "SENTINEL site API live updates",
+    "version": "1.0.0",
+    "description": "Server-to-client WebSocket channel for the versioned site API. Messages are change notifications: a client uses them to invalidate or patch its cached REST resources (ADR 0013) and never treats them as a second source of truth. The client sends no messages; the channel is push-only. Payloads reuse the resource schemas from openapi-v1.json so REST and WebSocket cannot drift. Delivery is best effort: after a reconnect, clients refetch the REST resources they depend on rather than replaying missed events. Each event's data.site_id must equal the envelope site_id. The handshake is authorized exactly like any /api/v1 request; a failed handshake is answered with the REST error envelope in openapi-v1.json (401 or 503) before the upgrade completes."
+  },
+  "defaultContentType": "application/json",
+  "servers": {
+    "site": {
+      "host": "{siteHost}",
+      "protocol": "wss",
+      "pathname": "/api/v1/ws",
+      "description": "Site reverse proxy. Production transport is HTTPS/WSS only.",
+      "variables": {
+        "siteHost": {
+          "description": "Host name of the site reverse proxy."
+        }
+      },
+      "security": [
+        {
+          "$ref": "#/components/securitySchemes/bearerAuth"
+        }
+      ]
+    }
+  },
+  "channels": {
+    "siteEvents": {
+      "address": "/api/v1/ws",
+      "title": "Site change events",
+      "description": "One authenticated connection per client. The server pushes change events for the sites the token is authorized for. Events for sites outside the JWT and database scope are never sent.",
+      "messages": {
+        "collectorStateChanged": {
+          "$ref": "#/components/messages/collectorStateChanged"
+        },
+        "alertChanged": {
+          "$ref": "#/components/messages/alertChanged"
+        },
+        "maintenanceWindowChanged": {
+          "$ref": "#/components/messages/maintenanceWindowChanged"
+        }
+      },
+      "bindings": {
+        "ws": {
+          "method": "GET",
+          "headers": {
+            "type": "object",
+            "required": ["Authorization"],
+            "properties": {
+              "Authorization": {
+                "type": "string",
+                "pattern": "^Bearer .+$"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "operations": {
+    "publishSiteEvents": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/siteEvents"
+      },
+      "title": "Publish site change events",
+      "summary": "The API pushes a change event after a successful mutation or a collector state transition.",
+      "messages": [
+        {
+          "$ref": "#/channels/siteEvents/messages/collectorStateChanged"
+        },
+        {
+          "$ref": "#/channels/siteEvents/messages/alertChanged"
+        },
+        {
+          "$ref": "#/channels/siteEvents/messages/maintenanceWindowChanged"
+        }
+      ]
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "messages": {
+      "collectorStateChanged": {
+        "name": "collectorStateChanged",
+        "title": "Collector state changed",
+        "summary": "A collector moved between disabled, never_seen, stale, and active. stale is pushed when the collector misses its five-minute heartbeat window.",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "#/components/schemas/CollectorStateChangedEvent"
+        },
+        "examples": [
+          {
+            "name": "collectorWentStale",
+            "summary": "Collector missed its heartbeat window",
+            "payload": {
+              "type": "collector.state_changed",
+              "site_id": "site-a",
+              "occurred_at": "2026-07-26T10:06:00Z",
+              "data": {
+                "site_id": "site-a",
+                "collector_id": "dev-node-1",
+                "state": "stale",
+                "last_seen": "2026-07-26T10:00:00Z",
+                "silence_seconds": 360,
+                "enrolled_at": "2026-07-26T09:00:00Z",
+                "certificate_not_after": "2026-10-24T09:00:00Z",
+                "cert_expires_in_days": 89
+              }
+            }
+          }
+        ]
+      },
+      "alertChanged": {
+        "name": "alertChanged",
+        "title": "Alert changed",
+        "summary": "An alert instance was raised, acknowledged, or silenced.",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "#/components/schemas/AlertChangedEvent"
+        },
+        "examples": [
+          {
+            "name": "alertAcknowledged",
+            "summary": "Operator acknowledged an alert",
+            "payload": {
+              "type": "alert.changed",
+              "site_id": "site-a",
+              "occurred_at": "2026-07-26T10:10:00Z",
+              "data": {
+                "id": "0190d6a4-8d2f-7c10-a1b2-c3d4e5f60718",
+                "site_id": "site-a",
+                "dedup_key": "collector-stale:dev-node-1",
+                "severity": "warning",
+                "summary": "Collector has not reported for five minutes",
+                "source": "backend-detector",
+                "state": "acknowledged",
+                "fired_at": "2026-07-26T10:02:00Z",
+                "version": 2,
+                "created_by": "detector",
+                "created_at": "2026-07-26T10:02:00Z",
+                "acknowledged_at": "2026-07-26T10:10:00Z",
+                "acknowledged_by": "operator-1",
+                "silenced_until": null,
+                "silenced_by": null,
+                "silence_reason": null
+              }
+            }
+          }
+        ]
+      },
+      "maintenanceWindowChanged": {
+        "name": "maintenanceWindowChanged",
+        "title": "Maintenance window changed",
+        "summary": "A maintenance window was created or ended.",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "#/components/schemas/MaintenanceWindowChangedEvent"
+        },
+        "examples": [
+          {
+            "name": "windowEnded",
+            "summary": "Operator ended a window",
+            "payload": {
+              "type": "maintenance_window.changed",
+              "site_id": "site-a",
+              "occurred_at": "2026-07-28T19:30:00Z",
+              "data": {
+                "id": "0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c",
+                "site_id": "site-a",
+                "starts_at": "2026-07-28T18:00:00Z",
+                "ends_at": "2026-07-28T20:00:00Z",
+                "reason": "PLC firmware maintenance",
+                "state": "ended",
+                "version": 2,
+                "created_by": "operator-1",
+                "created_at": "2026-07-26T10:15:00Z",
+                "ended_at": "2026-07-28T19:30:00Z",
+                "ended_by": "operator-1"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "schemas": {
+      "CollectorStateChangedEvent": {
+        "type": "object",
+        "description": "Envelope for collector.state_changed.",
+        "required": ["type", "site_id", "occurred_at", "data"],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "collector.state_changed"
+          },
+          "site_id": {
+            "$ref": "openapi-v1.json#/components/schemas/SiteId"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "data": {
+            "$ref": "openapi-v1.json#/components/schemas/Collector"
+          }
+        }
+      },
+      "AlertChangedEvent": {
+        "type": "object",
+        "description": "Envelope for alert.changed.",
+        "required": ["type", "site_id", "occurred_at", "data"],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "alert.changed"
+          },
+          "site_id": {
+            "$ref": "openapi-v1.json#/components/schemas/SiteId"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "data": {
+            "$ref": "openapi-v1.json#/components/schemas/Alert"
+          }
+        }
+      },
+      "MaintenanceWindowChangedEvent": {
+        "type": "object",
+        "description": "Envelope for maintenance_window.changed.",
+        "required": ["type", "site_id", "occurred_at", "data"],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "maintenance_window.changed"
+          },
+          "site_id": {
+            "$ref": "openapi-v1.json#/components/schemas/SiteId"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "data": {
+            "$ref": "openapi-v1.json#/components/schemas/MaintenanceWindow"
+          }
+        }
+      }
+    }
+  }
+}

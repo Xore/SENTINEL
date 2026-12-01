@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -17,6 +18,17 @@ const (
 )
 
 var identifierPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// QueryableMetrics returns the canonical metric names accepted by Parse, sorted.
+// Contract tests compare it with the metric enumeration in the OpenAPI document.
+func QueryableMetrics() []string {
+	names := make([]string, 0, len(metricCatalog))
+	for name := range metricCatalog {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
 
 var metricCatalog = map[string]struct{}{
 	"sentinel_collector_heartbeat_total":                        {},
