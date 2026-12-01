@@ -40,7 +40,8 @@ rules the schema cannot express, and both implementations enforce them.
   - strings escape only `"`, `\` and control characters;
   - numbers must be integers within +/-(2^53 - 1);
   - floats, exponents, NaN and Infinity are rejected;
-  - duplicate object member names are rejected at parse time.
+  - duplicate object member names are rejected at parse time;
+  - lone surrogate escapes (`\uD800` not part of a valid pair) are rejected.
 - Sensitive values are excluded or redacted before envelope creation.
 
 The collector-local cold-queue record (`collector/store/envelope.py`) is a
@@ -49,12 +50,23 @@ different, collector-internal format. It is not this contract.
 ## Verification
 
 The shared fixtures under `fixtures/event-envelope/` are the compatibility
-evidence. Files in `valid/` must be accepted, and files in `invalid/` rejected, by
-the schema and by both implementations:
+evidence. `manifest.json` gives the expected error field for each invalid file.
 
-- Python producer `collector/events/envelope.py`, tested in `collector/tests/events/`.
-  The `py-*` fixtures are the exact bytes that producer emits.
-- Go consumer `backend/ingest/internal/envelope`, tested in `compat_test.go`.
+- `valid/`: accepted by the schema and by both implementations. The `py-*` files
+  are the exact bytes the Python producer emits.
+- `invalid/`: rejected by the schema and by both implementations. Each file breaks
+  one schema rule, and the schema and the decoder each name the expected field.
+- `invalid-decoder/`: accepted by the schema, rejected by both implementations.
+  Each file breaks one rule the schema cannot express, such as the checksum,
+  duplicate members, number rules or lone surrogates.
+
+The Python side is `collector/events/envelope.py`, tested in
+`collector/tests/events/`. The Go side is `backend/ingest/internal/envelope`,
+tested in `compat_test.go`.
+
+Error messages name a field or a document part (`document`, `payload`). They
+never repeat a rejected value or a member name, so rejected input cannot leak
+into logs.
 
 ## Compatibility
 
