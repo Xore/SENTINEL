@@ -1,0 +1,1578 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SENTINEL site API",
+    "version": "1.0.0",
+    "summary": "Versioned REST contract for the SENTINEL site API (Phase 1).",
+    "description": "Source of truth for the REST surface described in docs/contracts/API.md. Every /api/v1 path is versioned; /healthz and /readyz are unversioned and unauthenticated. Responses are JSON, timestamps are RFC 3339 in UTC, and every response carries X-Request-ID and Cache-Control: no-store. Errors use the single envelope in #/components/schemas/ErrorResponse. Contract rules that JSON Schema cannot express (byte-length limits, metric query span and point budgets, trimming) are stated in the relevant descriptions and enforced server-side."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Site reverse proxy; production transport is HTTPS only."
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Process liveness",
+        "description": "Returns 200 without checking dependencies.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The process is alive.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthStatus"
+                },
+                "examples": {
+                  "ok": {
+                    "$ref": "#/components/examples/HealthOk"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "getReadiness",
+        "summary": "Database readiness",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The database is reachable.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyStatus"
+                },
+                "examples": {
+                  "ready": {
+                    "$ref": "#/components/examples/ReadyReady"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/collectors": {
+      "get": {
+        "operationId": "listCollectors",
+        "summary": "List collectors visible to the caller",
+        "description": "Any enabled role. Rows are ordered by (site_id, collector_id). Rows outside the intersection of JWT and database site scope are omitted, so unauthorized sites look the same as sites with no collectors.",
+        "responses": {
+          "200": {
+            "description": "Collectors in stable (site_id, collector_id) order.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectorList"
+                },
+                "examples": {
+                  "list": {
+                    "$ref": "#/components/examples/CollectorListExample"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/metrics/range": {
+      "get": {
+        "operationId": "getMetricsRange",
+        "summary": "Bounded range query over one canonical metric family",
+        "description": "Returns a Prometheus matrix for one metric from the canonical catalogue. Arbitrary MetricsQL is not accepted. The range may span at most 24 hours and produce at most 2000 evaluation points (end - start) / step + 1. Partial upstream results are denied, and every returned series is verified against the requested site and collector before the response is sent. Unknown or duplicate parameters are rejected.",
+        "parameters": [
+          {
+            "name": "metric",
+            "in": "query",
+            "required": true,
+            "description": "Exact API query name from the Metrics Contract catalogue.",
+            "schema": {
+              "$ref": "#/components/schemas/MetricName"
+            }
+          },
+          {
+            "name": "site_id",
+            "in": "query",
+            "required": true,
+            "description": "Site identifier authorized by both the JWT and the database.",
+            "schema": {
+              "$ref": "#/components/schemas/SiteId"
+            }
+          },
+          {
+            "name": "collector_id",
+            "in": "query",
+            "required": false,
+            "description": "Optional collector filter, injected as a VictoriaMetrics extra label.",
+            "schema": {
+              "$ref": "#/components/schemas/CollectorId"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": true,
+            "description": "Inclusive range start, RFC 3339.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": true,
+            "description": "Range end, RFC 3339; must be after start.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "required": true,
+            "description": "Evaluation step in integer seconds.",
+            "schema": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 3600
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A bounded Prometheus matrix for the requested identity.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsRangeResponse"
+                },
+                "examples": {
+                  "matrix": {
+                    "$ref": "#/components/examples/MetricsRangeExample"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/maintenance-windows": {
+      "get": {
+        "operationId": "listMaintenanceWindows",
+        "summary": "List maintenance windows for one site",
+        "description": "Any enabled role. Results use stable (starts_at DESC, id DESC) order. Missing and unauthorized sites return an empty list.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SiteIdQuery"
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "Derived state filter. Defaults to all.",
+            "schema": {
+              "type": "string",
+              "enum": ["all", "scheduled", "active", "ended"]
+            }
+          },
+          {
+            "$ref": "#/components/parameters/LimitQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Maintenance windows for the site.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceWindowList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createMaintenanceWindow",
+        "summary": "Create a maintenance window",
+        "description": "Requires the operator, analyst, admin, or ot-operator role. Creation and the audit record are atomic. Non-ended windows for the same site may not overlap; adjacent half-open intervals are allowed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMaintenanceWindowRequest"
+              },
+              "examples": {
+                "create": {
+                  "$ref": "#/components/examples/CreateMaintenanceWindowRequestExample"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The created window. The Location header names its resource.",
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceWindowResponse"
+                },
+                "examples": {
+                  "created": {
+                    "$ref": "#/components/examples/MaintenanceWindowExample"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/maintenance-windows/{id}/end": {
+      "post": {
+        "operationId": "endMaintenanceWindow",
+        "summary": "End a maintenance window",
+        "description": "Requires the operator, analyst, admin, or ot-operator role. Returns the ended resource with an incremented version. Repeating the mutation or supplying a stale version returns 409. A malformed identifier returns 400.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/MaintenanceWindowId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndMaintenanceWindowRequest"
+              },
+              "examples": {
+                "end": {
+                  "$ref": "#/components/examples/EndMaintenanceWindowRequestExample"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The ended window.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceWindowResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/alerts": {
+      "get": {
+        "operationId": "listAlerts",
+        "summary": "List alert instances for one site",
+        "description": "Any enabled role. Results use stable (fired_at DESC, id DESC) order. Alerts are produced by trusted backend detection and are not creatable through this API. Unknown, duplicate, empty, or malformed parameters are rejected.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SiteIdQuery"
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "Derived state filter. Defaults to all.",
+            "schema": {
+              "type": "string",
+              "enum": ["all", "active", "acknowledged", "silenced"]
+            }
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "required": false,
+            "description": "Durable severity filter.",
+            "schema": {
+              "$ref": "#/components/schemas/AlertSeverity"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/LimitQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Alert instances for the site.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/{id}/acknowledge": {
+      "post": {
+        "operationId": "acknowledgeAlert",
+        "summary": "Acknowledge an alert",
+        "description": "Requires the operator, analyst, admin, or ot-operator role. Repeating an already-successful acknowledgement returns the current resource without a second mutation, including a lost-response retry that carries the old version. A stale version against an unacknowledged alert returns 409.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AlertId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcknowledgeAlertRequest"
+              },
+              "examples": {
+                "acknowledge": {
+                  "$ref": "#/components/examples/AcknowledgeAlertRequestExample"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The acknowledged alert.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertResponse"
+                },
+                "examples": {
+                  "acknowledged": {
+                    "$ref": "#/components/examples/AlertExample"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/{id}/silence": {
+      "post": {
+        "operationId": "silenceAlert",
+        "summary": "Silence an alert until a future time",
+        "description": "Requires the operator, analyst, admin, or ot-operator role. until must be in the future and at most 30 days from request validation. Repeating the same until and reason returns the current resource without another mutation. A stale version for a different silence returns 409.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AlertId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SilenceAlertRequest"
+              },
+              "examples": {
+                "silence": {
+                  "$ref": "#/components/examples/SilenceAlertRequestExample"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The silenced alert.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "HS256 token in the Authorization header. Required sub, iss, aud, iat, nbf, exp, role, and site_ids claims."
+      }
+    },
+    "headers": {
+      "RequestId": {
+        "description": "Per-response correlation identifier.",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "NoStore": {
+        "description": "Responses are never cached.",
+        "required": true,
+        "schema": {
+          "const": "no-store"
+        }
+      },
+      "Location": {
+        "description": "Canonical URL of the created resource.",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uri-reference"
+        }
+      }
+    },
+    "parameters": {
+      "SiteIdQuery": {
+        "name": "site_id",
+        "in": "query",
+        "required": true,
+        "description": "Site identifier authorized by both the JWT and the database.",
+        "schema": {
+          "$ref": "#/components/schemas/SiteId"
+        }
+      },
+      "LimitQuery": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "Maximum results to return. Defaults to 50.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        }
+      },
+      "MaintenanceWindowId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Server-generated maintenance window UUID.",
+        "schema": {
+          "$ref": "#/components/schemas/Uuid"
+        }
+      },
+      "AlertId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Server-generated alert UUID.",
+        "schema": {
+          "$ref": "#/components/schemas/Uuid"
+        }
+      }
+    },
+    "responses": {
+      "InvalidRequest": {
+        "description": "Malformed, unsupported, or out-of-bound input.",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/NoStore"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/ErrorInvalidRequest"
+              }
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing, malformed, invalid, expired, or unsupported token.",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/NoStore"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/ErrorUnauthorized"
+              }
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The authenticated role cannot perform the requested mutation.",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/NoStore"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/ErrorForbidden"
+              }
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "The resource does not exist or is outside current authorization. Both cases are indistinguishable.",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/NoStore"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/ErrorNotFound"
+              }
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The supplied optimistic-concurrency version is stale, or the request overlaps an existing window.",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/NoStore"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/ErrorConflict"
+              }
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "An API dependency is not ready, or a bounded query failed. Internal detail is never included.",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/NoStore"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/ErrorUnavailable"
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "SiteId": {
+        "type": "string",
+        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+        "description": "ADR 0009 site identifier: lower-case DNS label, 1 to 63 characters."
+      },
+      "CollectorId": {
+        "type": "string",
+        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+        "description": "ADR 0009 collector identifier: lower-case DNS label, 1 to 63 characters. Unique together with site_id."
+      },
+      "Uuid": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "MetricName": {
+        "type": "string",
+        "description": "Exact query name from the canonical metric catalogue.",
+        "enum": [
+          "sentinel_collector_heartbeat_total",
+          "sentinel_collector_check_runs_total",
+          "sentinel_collector_check_duration_seconds",
+          "sentinel_collector_check_duration_seconds_bucket",
+          "sentinel_collector_check_duration_seconds_count",
+          "sentinel_collector_check_duration_seconds_sum",
+          "sentinel_collector_export_failures_total",
+          "sentinel_collector_cycle_duration_seconds",
+          "sentinel_collector_cycle_duration_seconds_bucket",
+          "sentinel_collector_cycle_duration_seconds_count",
+          "sentinel_collector_cycle_duration_seconds_sum",
+          "sentinel_collector_event_loop_lag_seconds",
+          "sentinel_collector_icmp_rtt_seconds",
+          "sentinel_collector_icmp_rtt_seconds_bucket",
+          "sentinel_collector_icmp_rtt_seconds_count",
+          "sentinel_collector_icmp_rtt_seconds_sum",
+          "sentinel_collector_icmp_loss_ratio",
+          "sentinel_collector_tcp_connect_seconds",
+          "sentinel_collector_tcp_connect_seconds_bucket",
+          "sentinel_collector_tcp_connect_seconds_count",
+          "sentinel_collector_tcp_connect_seconds_sum",
+          "sentinel_collector_http_response_seconds",
+          "sentinel_collector_http_response_seconds_bucket",
+          "sentinel_collector_http_response_seconds_count",
+          "sentinel_collector_http_response_seconds_sum",
+          "sentinel_collector_dns_resolve_seconds",
+          "sentinel_collector_dns_resolve_seconds_bucket",
+          "sentinel_collector_dns_resolve_seconds_count",
+          "sentinel_collector_dns_resolve_seconds_sum",
+          "sentinel_collector_latency_rtt_seconds",
+          "sentinel_collector_latency_jitter_seconds",
+          "sentinel_collector_latency_loss_ratio",
+          "sentinel_collector_host_cpu_utilization_ratio",
+          "sentinel_collector_host_memory_used_ratio",
+          "sentinel_collector_host_load1",
+          "sentinel_collector_host_load5",
+          "sentinel_collector_host_load15",
+          "sentinel_collector_host_disk_used_ratio",
+          "sentinel_collector_host_network_receive_bytes_per_second",
+          "sentinel_collector_host_network_transmit_bytes_per_second",
+          "sentinel_collector_host_process_running",
+          "sentinel_collector_host_service_active",
+          "sentinel_collector_wifi_connected",
+          "sentinel_collector_wifi_signal_dbm",
+          "sentinel_collector_wifi_signal_quality_ratio",
+          "sentinel_collector_wifi_receive_bitrate_bytes_per_second",
+          "sentinel_collector_wifi_transmit_bitrate_bytes_per_second",
+          "sentinel_collector_wifi_ap_changes_total",
+          "sentinel_collector_mtr_hop_rtt_seconds",
+          "sentinel_collector_mtr_hop_loss_ratio",
+          "sentinel_collector_mtr_destination_reached",
+          "sentinel_collector_mtr_hop_count",
+          "sentinel_collector_mtr_path_changes_total",
+          "sentinel_collector_spool_records",
+          "sentinel_collector_spool_bytes",
+          "sentinel_collector_spool_oldest_age_seconds",
+          "sentinel_collector_spool_quarantined_records",
+          "sentinel_collector_spool_enqueued_total",
+          "sentinel_collector_spool_replayed_total",
+          "sentinel_collector_spool_replay_failures_total",
+          "sentinel_collector_spool_dropped_total",
+          "sentinel_collector_hot_buffer_records",
+          "sentinel_collector_hot_buffer_bytes",
+          "sentinel_collector_health_score",
+          "sentinel_collector_health_component_score",
+          "sentinel_collector_certificate_expiry_seconds"
+        ]
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "invalid_request",
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "unavailable"
+        ]
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "description": "The single error envelope. It never contains SQL, stack traces, token details, or internal dependency messages.",
+        "required": ["error"],
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message", "request_id"],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/ErrorCode"
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1
+              },
+              "request_id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Same value as the X-Request-ID response header."
+              }
+            }
+          }
+        }
+      },
+      "HealthStatus": {
+        "type": "object",
+        "required": ["status"],
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "const": "ok"
+          }
+        }
+      },
+      "ReadyStatus": {
+        "type": "object",
+        "required": ["status"],
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "const": "ready"
+          }
+        }
+      },
+      "CollectorState": {
+        "type": "string",
+        "enum": ["disabled", "never_seen", "stale", "active"],
+        "description": "stale means the most recent accepted OTLP batch is older than five minutes."
+      },
+      "Collector": {
+        "type": "object",
+        "required": [
+          "site_id",
+          "collector_id",
+          "state",
+          "last_seen",
+          "silence_seconds",
+          "enrolled_at",
+          "certificate_not_after",
+          "cert_expires_in_days"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "site_id": {
+            "$ref": "#/components/schemas/SiteId"
+          },
+          "collector_id": {
+            "$ref": "#/components/schemas/CollectorId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CollectorState"
+          },
+          "last_seen": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "silence_seconds": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "enrolled_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "certificate_not_after": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "cert_expires_in_days": {
+            "type": ["integer", "null"],
+            "description": "Negative once the certificate has expired."
+          }
+        }
+      },
+      "CollectorList": {
+        "type": "object",
+        "required": ["data"],
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Collector"
+            }
+          }
+        }
+      },
+      "MetricSample": {
+        "type": "array",
+        "description": "[unix_seconds, value_as_string], as Prometheus encodes it.",
+        "prefixItems": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "items": false,
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "MetricSeries": {
+        "type": "object",
+        "required": ["metric", "values"],
+        "additionalProperties": false,
+        "properties": {
+          "metric": {
+            "type": "object",
+            "required": ["__name__", "site_id"],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "properties": {
+              "__name__": {
+                "$ref": "#/components/schemas/MetricName"
+              },
+              "site_id": {
+                "$ref": "#/components/schemas/SiteId"
+              },
+              "collector_id": {
+                "$ref": "#/components/schemas/CollectorId"
+              }
+            }
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetricSample"
+            }
+          }
+        }
+      },
+      "MetricsRangeResult": {
+        "type": "object",
+        "required": ["result_type", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "result_type": {
+            "const": "matrix"
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetricSeries"
+            }
+          }
+        }
+      },
+      "MetricsRangeResponse": {
+        "type": "object",
+        "required": ["data"],
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MetricsRangeResult"
+          }
+        }
+      },
+      "MaintenanceState": {
+        "type": "string",
+        "enum": ["scheduled", "active", "ended"]
+      },
+      "MaintenanceWindow": {
+        "type": "object",
+        "required": [
+          "id",
+          "site_id",
+          "starts_at",
+          "ends_at",
+          "reason",
+          "state",
+          "version",
+          "created_by",
+          "created_at",
+          "ended_at",
+          "ended_by"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "site_id": {
+            "$ref": "#/components/schemas/SiteId"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Trimmed; at most 500 UTF-8 bytes (byte limit enforced server-side)."
+          },
+          "state": {
+            "$ref": "#/components/schemas/MaintenanceState"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "created_by": {
+            "type": "string",
+            "minLength": 1
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended_at": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "ended_by": {
+            "type": ["string", "null"],
+            "minLength": 1
+          }
+        }
+      },
+      "MaintenanceWindowList": {
+        "type": "object",
+        "required": ["data"],
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MaintenanceWindow"
+            }
+          }
+        }
+      },
+      "MaintenanceWindowResponse": {
+        "type": "object",
+        "required": ["data"],
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MaintenanceWindow"
+          }
+        }
+      },
+      "CreateMaintenanceWindowRequest": {
+        "type": "object",
+        "description": "A window is at most 31 days long and ends after it starts.",
+        "required": ["site_id", "starts_at", "ends_at", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "site_id": {
+            "$ref": "#/components/schemas/SiteId"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "\\S",
+            "description": "Trimmed, non-empty; at most 500 UTF-8 bytes (byte limit enforced server-side)."
+          }
+        }
+      },
+      "EndMaintenanceWindowRequest": {
+        "type": "object",
+        "required": ["expected_version"],
+        "additionalProperties": false,
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "AlertSeverity": {
+        "type": "string",
+        "enum": ["info", "warning", "critical"],
+        "description": "Durable severity vocabulary, independent of upstream routing labels."
+      },
+      "AlertState": {
+        "type": "string",
+        "enum": ["active", "silenced", "acknowledged"],
+        "description": "acknowledged takes precedence over silenced. Expired silences derive as active."
+      },
+      "Alert": {
+        "type": "object",
+        "required": [
+          "id",
+          "site_id",
+          "dedup_key",
+          "severity",
+          "summary",
+          "source",
+          "state",
+          "fired_at",
+          "version",
+          "created_by",
+          "created_at",
+          "acknowledged_at",
+          "acknowledged_by",
+          "silenced_until",
+          "silenced_by",
+          "silence_reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "site_id": {
+            "$ref": "#/components/schemas/SiteId"
+          },
+          "dedup_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AlertSeverity"
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "$ref": "#/components/schemas/AlertState"
+          },
+          "fired_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "created_by": {
+            "type": "string",
+            "minLength": 1
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "acknowledged_at": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "acknowledged_by": {
+            "type": ["string", "null"],
+            "minLength": 1
+          },
+          "silenced_until": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "silenced_by": {
+            "type": ["string", "null"],
+            "minLength": 1
+          },
+          "silence_reason": {
+            "type": ["string", "null"],
+            "minLength": 1
+          }
+        }
+      },
+      "AlertList": {
+        "type": "object",
+        "required": ["data"],
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Alert"
+            }
+          }
+        }
+      },
+      "AlertResponse": {
+        "type": "object",
+        "required": ["data"],
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Alert"
+          }
+        }
+      },
+      "AcknowledgeAlertRequest": {
+        "type": "object",
+        "required": ["expected_version"],
+        "additionalProperties": false,
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "SilenceAlertRequest": {
+        "type": "object",
+        "required": ["expected_version", "until", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Must be in the future and at most 30 days after request validation."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "\\S",
+            "description": "Trimmed, non-empty; at most 500 UTF-8 bytes (byte limit enforced server-side)."
+          }
+        }
+      }
+    },
+    "examples": {
+      "HealthOk": {
+        "summary": "Liveness",
+        "value": {
+          "status": "ok"
+        }
+      },
+      "ReadyReady": {
+        "summary": "Database reachable",
+        "value": {
+          "status": "ready"
+        }
+      },
+      "CollectorListExample": {
+        "summary": "Two collectors in stable order",
+        "value": {
+          "data": [
+            {
+              "site_id": "site-a",
+              "collector_id": "dev-node-1",
+              "state": "active",
+              "last_seen": "2026-07-26T10:00:00Z",
+              "silence_seconds": 12,
+              "enrolled_at": "2026-07-26T09:00:00Z",
+              "certificate_not_after": "2026-10-24T09:00:00Z",
+              "cert_expires_in_days": 89
+            },
+            {
+              "site_id": "site-a",
+              "collector_id": "dev-node-2",
+              "state": "never_seen",
+              "last_seen": null,
+              "silence_seconds": null,
+              "enrolled_at": "2026-07-26T09:30:00Z",
+              "certificate_not_after": null,
+              "cert_expires_in_days": null
+            }
+          ]
+        }
+      },
+      "MetricsRangeExample": {
+        "summary": "Heartbeat matrix for one collector",
+        "value": {
+          "data": {
+            "result_type": "matrix",
+            "result": [
+              {
+                "metric": {
+                  "__name__": "sentinel_collector_heartbeat_total",
+                  "site_id": "site-a",
+                  "collector_id": "dev-node-1"
+                },
+                "values": [[1785067200, "1"]]
+              }
+            ]
+          }
+        }
+      },
+      "CreateMaintenanceWindowRequestExample": {
+        "summary": "Planned PLC firmware work",
+        "value": {
+          "site_id": "site-a",
+          "starts_at": "2026-07-28T18:00:00Z",
+          "ends_at": "2026-07-28T20:00:00Z",
+          "reason": "PLC firmware maintenance"
+        }
+      },
+      "MaintenanceWindowExample": {
+        "summary": "Scheduled window",
+        "value": {
+          "data": {
+            "id": "0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c",
+            "site_id": "site-a",
+            "starts_at": "2026-07-28T18:00:00Z",
+            "ends_at": "2026-07-28T20:00:00Z",
+            "reason": "PLC firmware maintenance",
+            "state": "scheduled",
+            "version": 1,
+            "created_by": "operator-1",
+            "created_at": "2026-07-26T10:15:00Z",
+            "ended_at": null,
+            "ended_by": null
+          }
+        }
+      },
+      "EndMaintenanceWindowRequestExample": {
+        "summary": "End at version 1",
+        "value": {
+          "expected_version": 1
+        }
+      },
+      "AlertExample": {
+        "summary": "Acknowledged alert",
+        "value": {
+          "data": {
+            "id": "0190d6a4-8d2f-7c10-a1b2-c3d4e5f60718",
+            "site_id": "site-a",
+            "dedup_key": "collector-stale:dev-node-1",
+            "severity": "warning",
+            "summary": "Collector has not reported for five minutes",
+            "source": "backend-detector",
+            "state": "acknowledged",
+            "fired_at": "2026-07-26T10:02:00Z",
+            "version": 2,
+            "created_by": "detector",
+            "created_at": "2026-07-26T10:02:00Z",
+            "acknowledged_at": "2026-07-26T10:10:00Z",
+            "acknowledged_by": "operator-1",
+            "silenced_until": null,
+            "silenced_by": null,
+            "silence_reason": null
+          }
+        }
+      },
+      "AcknowledgeAlertRequestExample": {
+        "summary": "Acknowledge at version 1",
+        "value": {
+          "expected_version": 1
+        }
+      },
+      "SilenceAlertRequestExample": {
+        "summary": "Silence during planned upstream maintenance",
+        "value": {
+          "expected_version": 1,
+          "until": "2026-07-28T20:00:00Z",
+          "reason": "planned upstream maintenance"
+        }
+      },
+      "ErrorUnauthorized": {
+        "summary": "Missing or invalid token",
+        "value": {
+          "error": {
+            "code": "unauthorized",
+            "message": "authentication required",
+            "request_id": "4eb0d0a2356042dcb3a41153a61876ef"
+          }
+        }
+      },
+      "ErrorInvalidRequest": {
+        "summary": "Malformed parameter",
+        "value": {
+          "error": {
+            "code": "invalid_request",
+            "message": "invalid query parameters",
+            "request_id": "4eb0d0a2356042dcb3a41153a61876ef"
+          }
+        }
+      },
+      "ErrorForbidden": {
+        "summary": "Read-only role attempted a mutation",
+        "value": {
+          "error": {
+            "code": "forbidden",
+            "message": "operation not permitted",
+            "request_id": "4eb0d0a2356042dcb3a41153a61876ef"
+          }
+        }
+      },
+      "ErrorNotFound": {
+        "summary": "Missing or unauthorized resource",
+        "value": {
+          "error": {
+            "code": "not_found",
+            "message": "resource not found",
+            "request_id": "4eb0d0a2356042dcb3a41153a61876ef"
+          }
+        }
+      },
+      "ErrorConflict": {
+        "summary": "Stale version or overlapping window",
+        "value": {
+          "error": {
+            "code": "conflict",
+            "message": "resource version conflict",
+            "request_id": "4eb0d0a2356042dcb3a41153a61876ef"
+          }
+        }
+      },
+      "ErrorUnavailable": {
+        "summary": "Dependency not ready",
+        "value": {
+          "error": {
+            "code": "unavailable",
+            "message": "service unavailable",
+            "request_id": "4eb0d0a2356042dcb3a41153a61876ef"
+          }
+        }
+      }
+    }
+  }
+}

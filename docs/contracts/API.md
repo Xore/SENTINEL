@@ -1,5 +1,22 @@
 # Site API Contract
 
+## Machine-readable contracts
+
+This document describes behaviour. The shapes, status codes, and required
+responses are machine-readable and are the source of truth for tooling:
+
+- `contracts/api/openapi-v1.json`: REST endpoints and the error envelope
+  (OpenAPI 3.1.0).
+- `contracts/api/asyncapi-v1.json`: the WebSocket live-update channel
+  (AsyncAPI 3.0.0).
+
+Contract tests in `backend/api/internal/apicontract` check that both documents
+are well formed, that every `$ref` resolves, that every operation declares the
+responses listed here, that examples validate against their schemas, and that
+this document names every operation, channel, event type, and error code. Tests
+in `backend/api/internal/httpapi` check that live responses conform to the
+OpenAPI document.
+
 ## Versioning and transport
 
 - REST endpoints are rooted at `/api/v1`.
@@ -247,7 +264,7 @@ producer operation.
 
 Required `site_id`; optional `state` (`all`, `active`, `acknowledged`, or
 `silenced`), `severity` (`info`, `warning`, or `critical`), and `limit`
-(1â€“200, default 50). Unknown, duplicate, empty, or malformed parameters are
+(1–200, default 50). Unknown, duplicate, empty, or malformed parameters are
 rejected. Results use stable `(fired_at DESC, id DESC)` order.
 
 ### `POST /api/v1/alerts/{id}/acknowledge`
@@ -285,3 +302,53 @@ Malformed requests return `400 invalid_request`; unauthorized mutation roles
 return `403 forbidden`; missing and unauthorized IDs both return
 `404 not_found`; version mismatches return `409 conflict`; and durable-store
 failures return `503 unavailable`.
+
+## Live updates (WebSocket)
+
+### `GET /api/v1/ws` (WebSocket upgrade)
+
+A push-only channel for the dashboard. The UI uses these messages to invalidate
+or patch cached REST resources. They are never a second source of truth
+(ADR 0013).
+
+- **Authentication.** The upgrade request carries `Authorization: Bearer <JWT>`
+  and is authorized exactly like a REST request, including the database
+  revalidation described above. A failed handshake returns the REST error
+  envelope with `401 unauthorized` or `503 unavailable` before the connection
+  upgrades.
+- **Open decision.** Browsers cannot set an `Authorization` header on a
+  WebSocket. Before the UI connects, the project must choose a browser mechanism,
+  for example a short-lived ticket obtained over REST. This contract does not
+  choose one.
+- **Direction.** Server to client only. The server defines no client-to-server
+  messages.
+- **Scope.** Events are delivered only for sites in the intersection of JWT and
+  database scope.
+- **Envelope.** Each text frame is one JSON object:
+
+  ```json
+  {
+    "type": "collector.state_changed",
+    "site_id": "site-a",
+    "occurred_at": "2026-07-26T10:06:00Z",
+    "data": {"site_id": "site-a", "collector_id": "dev-node-1", "state": "stale"}
+  }
+  ```
+
+  `data` is the same resource shape the REST endpoint returns for that type, and
+  `data.site_id` equals the envelope `site_id`.
+
+Event types:
+
+| `type` | `data` resource | Produced when |
+|---|---|---|
+| `collector.state_changed` | Collector | A collector changes state. A missed five-minute heartbeat is pushed as `state: "stale"`. |
+| `alert.changed` | Alert | An alert is raised, acknowledged, or silenced. |
+| `maintenance_window.changed` | MaintenanceWindow | A window is created or ended. |
+
+Delivery is best effort. There is no replay, so after a reconnect the client
+refetches the REST resources it depends on instead of reconstructing state from
+missed events.
+
+Not in v1: the ML model state push described in `docs/ml/ML_BASELINE_LEARNING.md`.
+It needs its own schema before it joins the channel.
