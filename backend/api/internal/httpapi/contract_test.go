@@ -18,7 +18,7 @@ import (
 )
 
 // The cases below drive the real router with the fakes from router_test.go and
-// check every response against docs/contracts/openapi-v1.json: the status must
+// check every response against contracts/api/openapi-v1.json: the status must
 // be documented for the operation, required headers must be present, the body
 // must validate against the documented schema, and error codes must match the
 // status. Request bodies sent by the cases must validate against the documented
