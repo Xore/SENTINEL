@@ -18,6 +18,7 @@ than rewriting its outcome. Implementation must follow accepted ADRs unless an o
 | [0010](0010-database-migrations.md) | Database migration policy | Accepted |
 | [0011](0011-direct-probe-backend-routing.md) | Direct probe-to-backend routing | Accepted |
 | [0012](0012-collector-reference-hardware.md) | Collector reference hardware baseline (Pi 5 minimum) | Accepted |
-| [0013](0013-tanstack-dashboard.md) | TanStack (Router, Query, Table) static SPA for the dashboards | Accepted |
+| [0013](0013-tanstack-dashboard.md) | TanStack (Router, Query, Table) static SPA for the dashboards | Accepted (amended by 0016) |
 | [0014](0014-collector-certificate-renewal.md) | Collector certificate renewal over mTLS with a previous-serial retry fallback | Accepted |
 | [0015](0015-windows-host-health.md) | Windows host health through a Windows-only psutil dependency | Accepted |
+| [0016](0016-astryx-design-system.md) | Astryx component and theme layer for all SENTINEL dashboards | Accepted |

@@ -67,3 +67,5 @@ chosen in the issues that need them (#98, #62).
   runtime image remains Nginx plus static files.
 - Browser E2E tests (Phase 12 exit gate) run against the built bundle, not a
   dev server.
+- The component and theme layer is Astryx, which amends this ADR without
+  superseding it. See [ADR 0016](0016-astryx-design-system.md).
