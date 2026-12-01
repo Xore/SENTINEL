@@ -252,3 +252,41 @@ jobs:
       - name: Test fleet operations authorization and projections
         working-directory: backend/api
         run: go test -race -tags=integration -count=1 ./internal/fleetops
+
+  schema-drift:
+    name: Schema snapshot drift (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: sentinel_schema
+          POSTGRES_USER: sentinel_ci
+          POSTGRES_PASSWORD: sentinel_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sentinel_ci -d sentinel_schema"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SENTINEL_SCHEMA_DATABASE_URL: postgres://sentinel_ci:sentinel_ci@localhost:5432/sentinel_schema?sslmode=disable
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/ingest/go.mod
+          cache: false
+
+      - name: Install PostgreSQL 16 client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-16
+          echo "PG_DUMP=/usr/lib/postgresql/16/bin/pg_dump" >> "$GITHUB_ENV"
+
+      - name: Compare migrated head with committed schema snapshot
+        run: backend/ingest/scripts/schema-snapshot.sh check
