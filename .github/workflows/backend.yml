@@ -282,11 +282,14 @@ jobs:
           go-version-file: backend/ingest/go.mod
           cache: false
 
-      - name: Install PostgreSQL 16 client
+      - name: Pin pg_dump to the PostgreSQL 16 image
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-client-16
-          echo "PG_DUMP=/usr/lib/postgresql/16/bin/pg_dump" >> "$GITHUB_ENV"
+          # The runner image does not ship a matching client package, so run
+          # pg_dump from the same postgres:16-alpine image as the service.
+          wrapper="$RUNNER_TEMP/pg_dump"
+          printf '%s\n' '#!/bin/sh' 'exec docker run --rm -i --network host postgres:16-alpine pg_dump "$@"' > "$wrapper"
+          chmod +x "$wrapper"
+          echo "PG_DUMP=$wrapper" >> "$GITHUB_ENV"
 
       - name: Compare migrated head with committed schema snapshot
         run: backend/ingest/scripts/schema-snapshot.sh check
