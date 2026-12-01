@@ -5,19 +5,23 @@ approach.
 
 Emits `sentinel_collector_host_network_receive_bytes_per_second` and
 `..._transmit_bytes_per_second` with the bounded `interface` label
-(docs/contracts/METRICS.md, Phase 3 host families) only for a real interval:
-the first-sample baseline and a counter reset emit nothing.
+(docs/contracts/METRICS.md, Phase 3 host families) only for a real interval,
+and only while that reading is current (`collector.checks.fresh_gauge`): the
+first-sample baseline emits nothing, and a counter reset or a failed read ends
+the series instead of repeating the previous rate.
 """
 from __future__ import annotations
 
 import asyncio
 import sys
 import time
+from collections.abc import Callable
 
 import structlog
 from opentelemetry.metrics import Meter
 
 from collector.checks import BaseCheck, CheckResult, host_windows
+from collector.checks.fresh_gauge import fresh_gauge
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
 from collector.validation import validate_interface
@@ -80,28 +84,30 @@ class HostNetworkCheck(BaseCheck):
         *,
         interface: str = DEFAULT_INTERFACE,
         net_dev_path: str = DEFAULT_NET_DEV_PATH,
+        monotonic: Callable[[], float] = time.monotonic,
         semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
         self.interface = validate_interface(interface)
         self._net_dev_path = net_dev_path
+        self._monotonic = monotonic
         self._prev: tuple[float, int, int] | None = None
-        self._rates = (
-            (
-                meter.create_gauge(
-                    "sentinel_collector_host_network_receive_bytes_per_second",
-                    description="Interface receive rate over the last sampling interval",
-                    unit="By/s",
-                ),
-                meter.create_gauge(
-                    "sentinel_collector_host_network_transmit_bytes_per_second",
-                    description="Interface transmit rate over the last sampling interval",
-                    unit="By/s",
-                ),
+        self._rates = tuple(
+            fresh_gauge(
+                meter,
+                f"sentinel_collector_host_network_{direction}_bytes_per_second",
+                description=f"Interface {direction} rate over the last sampling interval",
+                unit="By/s",
+                max_age_s=2 * self.interval_s,
+                attributes={"interface": self.interface},
+                monotonic=monotonic,
             )
-            if meter is not None
-            else None
+            for direction in ("receive", "transmit")
         )
+
+    def _clear(self) -> None:
+        for rate in self._rates:
+            rate.clear()
 
     def is_enabled(self) -> bool:
         return super().is_enabled() and self.config.host.enabled
@@ -117,10 +123,12 @@ class HostNetworkCheck(BaseCheck):
                     host_windows.read_interface_counters, self.interface
                 )
             else:
+                self._clear()
                 return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires.
+            self._clear()
             log.warning(
                 "check.degraded", check=self.name, interface=self.interface, error=str(exc)
             )
@@ -129,7 +137,7 @@ class HostNetworkCheck(BaseCheck):
             # only the bounded interface and exception type.
             return CheckResult(ok=False, error=f"{self.interface}: {type(exc).__name__}")
 
-        now = time.monotonic()
+        now = self._monotonic()
         if self._prev is None:
             self._prev = (now, rx_bytes, tx_bytes)
             return CheckResult(ok=True, metrics={}, labels={})
@@ -144,6 +152,7 @@ class HostNetworkCheck(BaseCheck):
             # wrapped, or a namespaced `/proc` was swapped underneath us. The
             # baseline above is already refreshed, so skip this interval rather
             # than clamping a negative delta to a 0 B/s "measurement".
+            self._clear()
             log.info(
                 "check.counter_reset",
                 check=self.name,
@@ -156,10 +165,8 @@ class HostNetworkCheck(BaseCheck):
 
         rx_bytes_per_s = (rx_bytes - prev_rx) / elapsed_s
         tx_bytes_per_s = (tx_bytes - prev_tx) / elapsed_s
-        attributes = {"interface": self.interface}
-        if self._rates is not None:
-            self._rates[0].set(rx_bytes_per_s, attributes=attributes)
-            self._rates[1].set(tx_bytes_per_s, attributes=attributes)
+        self._rates[0].record(rx_bytes_per_s)
+        self._rates[1].record(tx_bytes_per_s)
         return CheckResult(
             ok=True,
             metrics={
