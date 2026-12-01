@@ -1,0 +1,20 @@
+{
+  "identifier": "model_version",
+  "description": "Ordinal model version vNNN (at least three digits).",
+  "valid": [
+    "v001",
+    "v003",
+    "v1000"
+  ],
+  "invalid": [
+    "1",
+    "v01",
+    "V001",
+    "v001a",
+    "v",
+    "version-3",
+    "v001\n",
+    "",
+    "v-001"
+  ]
+}

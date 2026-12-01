@@ -1,0 +1,18 @@
+{
+  "identifier": "request_id",
+  "description": "Per-request id: 16 random bytes, lower-case hex, no dashes.",
+  "valid": [
+    "4eb0d0a2356042dcb3a41153a61876ef",
+    "00000000000000000000000000000000",
+    "ffffffffffffffffffffffffffffffff"
+  ],
+  "invalid": [
+    "4eb0d0a2356042dcb3a41153a61876e",
+    "4eb0d0a2356042dcb3a41153a61876efa",
+    "4EB0D0A2356042DCB3A41153A61876EF",
+    "4eb0d0a2-3560-42dc-b3a4-1153a61876ef",
+    "20060102T150405.000000000",
+    "",
+    "4eb0d0a2356042dcb3a41153a61876ez"
+  ]
+}

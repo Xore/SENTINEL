@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.local/schemas/identifiers-v1.json",
+  "title": "SENTINEL identifier formats (version 1)",
+  "description": "Single source of truth for every identifier SENTINEL mints, stores, accepts or emits. Formats follow ADR 0009 (docs/architecture/decisions/0009-identity-tenancy-and-time.md). The envelope schema, the OpenAPI document, and the metric catalog carry copies of these patterns because their validators load them in isolation; collector/tests/contracts/test_identifiers.py fails if any copy drifts. Fixtures: docs/contracts/fixtures/identifiers/. Each $defs entry below has a fixture file of the same name.",
+  "$defs": {
+    "dns_label": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+      "description": "Lower-case RFC 1123 DNS label, 1-63 characters (ADR 0009). Base format for the DNS-label identifiers below."
+    },
+    "site_id": {
+      "$ref": "#/$defs/dns_label",
+      "description": "Site identifier (ADR 0009). Certificate-bound for collectors; in API queries it is authorised by JWT and database."
+    },
+    "tenant_id": {
+      "$ref": "#/$defs/dns_label",
+      "description": "Tenant identifier. Derived from authenticated server-side enrollment, never accepted as scope from an untrusted body or query (ADR 0009)."
+    },
+    "collector_id": {
+      "$ref": "#/$defs/dns_label",
+      "description": "Collector identifier (ADR 0009). The collector identity is the unique tuple (site_id, collector_id)."
+    },
+    "target_id": {
+      "$ref": "#/$defs/dns_label",
+      "description": "Operator-assigned metric target identifier. Never derived from a host, address, URL or path (METRICS.md)."
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "Lower-case canonical UUID, version 4 or 7 (ADR 0009). Base format for the durable record identifiers below."
+    },
+    "event_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Durable event identifier; also the idempotency key in schema_version 1 (EVENTS.md)."
+    },
+    "correlation_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Optional correlation identifier shared across related events."
+    },
+    "anomaly_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Durable anomaly record identifier (anomaly.detected payloads; the anomalies table in docs/ml/ML_BASELINE_LEARNING.md)."
+    },
+    "rca_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Durable root-cause-analysis result identifier (rca.* payloads)."
+    },
+    "alert_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Server-generated alert instance identifier (alert_instances.alert_id; API alerts/{id})."
+    },
+    "model_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Durable identifier of one trained model artefact record. The version is a separate field (model_version), so the identifier stays opaque and never changes when a version is rolled back or promoted."
+    },
+    "model_version": {
+      "type": "string",
+      "pattern": "^v[0-9]{3,}$",
+      "description": "Ordinal model version, unique per (collector_id, metric_group), for example v001 and v003 (ML_BASELINE_LEARNING.md section 5.4)."
+    },
+    "maintenance_window_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Server-generated maintenance window identifier (maintenance_windows.window_id; API maintenance-windows/{id})."
+    },
+    "notification_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Server-generated notification outbox identifier (notification_outbox.notification_id)."
+    },
+    "notification_attempt_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Server-generated delivery attempt identifier for one notification."
+    },
+    "audit_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Operational audit log row identifier (operational_audit_log.audit_id)."
+    },
+    "bundle_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Evidence bundle identifier (EVIDENCE.md). Bundle IDs are canonical lowercase UUIDs; version 4 or 7 per ADR 0009."
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "Per-request correlation identifier returned in the X-Request-ID header and in error bodies: 16 random bytes, lower-case hex, no dashes."
+    },
+    "signing_key_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$",
+      "description": "Short key identifier for signed collector update manifests (COLLECTOR-UPDATE-MANIFEST-V1.md)."
+    },
+    "user_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$",
+      "description": "Operator subject identifier (JWT sub, users.user_id). Issued by the identity provider, not minted by SENTINEL, so it is not a UUID."
+    }
+  }
+}

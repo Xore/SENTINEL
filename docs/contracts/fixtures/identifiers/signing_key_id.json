@@ -1,0 +1,15 @@
+{
+  "identifier": "signing_key_id",
+  "description": "Signing key id: 16 lower-case hex characters.",
+  "valid": [
+    "0123456789abcdef",
+    "ffffffffffffffff"
+  ],
+  "invalid": [
+    "0123456789abcde",
+    "0123456789abcdef0",
+    "0123456789ABCDEF",
+    "0123456789abcdeg",
+    ""
+  ]
+}

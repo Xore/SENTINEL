@@ -1,0 +1,20 @@
+{
+  "identifier": "user_id",
+  "description": "Operator subject (JWT sub), issued by the identity provider.",
+  "valid": [
+    "alice",
+    "alice.smith",
+    "ops-admin@example.com",
+    "a",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "invalid": [
+    "",
+    ".alice",
+    "-alice",
+    "alice smith",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "alice/admin",
+    "alice\n"
+  ]
+}

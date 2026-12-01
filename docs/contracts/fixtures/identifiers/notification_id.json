@@ -1,0 +1,24 @@
+{
+  "identifier": "notification_id",
+  "description": "Notification outbox id.",
+  "valid": [
+    "3f1c9a7e-2b4d-4c8e-9a1f-0d2e4b6c8a10",
+    "9d4f1e2a-7b3c-4d5e-8f90-a1b2c3d4e5f6",
+    "0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c"
+  ],
+  "invalid": [
+    "3F1C9A7E-2B4D-4C8E-9A1F-0D2E4B6C8A10",
+    "123e4567-e89b-12d3-a456-426614174000",
+    "3f1c9a7e-2b4d-5c8e-9a1f-0d2e4b6c8a10",
+    "3f1c9a7e-2b4d-4c8e-1a1f-0d2e4b6c8a10",
+    "00000000-0000-0000-0000-000000000000",
+    "3f1c9a7e2b4d4c8e9a1f0d2e4b6c8a10",
+    "{3f1c9a7e-2b4d-4c8e-9a1f-0d2e4b6c8a10}",
+    " 3f1c9a7e-2b4d-4c8e-9a1f-0d2e4b6c8a10",
+    "3f1c9a7e-2b4d-4c8e-9a1f-0d2e4b6c8a10\n",
+    "3f1c9a7e-2b4d-4c8e-9a1f-0d2e4b6c8a1",
+    "3f1c9a7e-2b4d-4c8e-9a1f-0d2e4b6c8a1g",
+    "",
+    "not-a-uuid"
+  ]
+}
