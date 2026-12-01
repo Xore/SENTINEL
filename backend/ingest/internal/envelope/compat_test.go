@@ -1,0 +1,231 @@
+package envelope
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+// contractDir is relative to this package: backend/ingest/internal/envelope.
+const contractDir = "../../../../docs/contracts"
+
+// Shared fixtures. The Python producer (collector/events/envelope.py) writes the
+// valid/ files, and collector/tests/events/test_fixtures.py generates every file
+// here and checks it byte for byte. manifest.json gives the expected error field
+// for each invalid fixture; the Python test reads the same file.
+const fixtureDir = contractDir + "/fixtures/event-envelope"
+
+type fixtureExpectation struct {
+	SchemaField  string `json:"schema_field"`
+	DecoderField string `json:"decoder_field"`
+}
+
+type fixtureManifest struct {
+	Invalid        map[string]fixtureExpectation `json:"invalid"`
+	InvalidDecoder map[string]fixtureExpectation `json:"invalid_decoder"`
+}
+
+func loadSchema(t *testing.T) *jsonschema.Schema {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join(contractDir, "event-envelope.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft2020)
+	compiler.AssertFormat()
+	schema, err := compiler.Compile(path)
+	if err != nil {
+		t.Fatalf("compile %s: %v", path, err)
+	}
+	return schema
+}
+
+func loadManifest(t *testing.T) fixtureManifest {
+	t.Helper()
+	var manifest fixtureManifest
+	data := readFixture(t, filepath.Join(fixtureDir, "manifest.json"))
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	return manifest
+}
+
+// fixtureNames returns the file names in one fixture directory, sorted.
+func fixtureNames(t *testing.T, kind string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(fixtureDir, kind, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatalf("no %s fixtures under %s", kind, fixtureDir)
+	}
+	names := make([]string, 0, len(files))
+	for _, file := range files {
+		names = append(names, filepath.Base(file))
+	}
+	sort.Strings(names)
+	return names
+}
+
+func readFixture(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func schemaVerdict(t *testing.T, schema *jsonschema.Schema, data []byte) error {
+	t.Helper()
+	instance, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("fixture is not JSON: %v", err)
+	}
+	return schema.Validate(instance)
+}
+
+func TestValidFixturesSatisfySchemaAndDecode(t *testing.T) {
+	schema := loadSchema(t)
+	pythonProduced := 0
+	for _, name := range fixtureNames(t, "valid") {
+		if strings.HasPrefix(name, "py-") {
+			pythonProduced++
+		}
+		t.Run(name, func(t *testing.T) {
+			data := readFixture(t, filepath.Join(fixtureDir, "valid", name))
+			if err := schemaVerdict(t, schema, data); err != nil {
+				t.Fatalf("schema rejects a valid fixture: %v", err)
+			}
+			if _, err := Decode(data); err != nil {
+				t.Fatalf("Decode rejects a valid fixture: %v", err)
+			}
+		})
+	}
+	if pythonProduced == 0 {
+		t.Fatal("expected Python-produced valid fixtures (py-*.json)")
+	}
+}
+
+// TestInvalidFixturesBreakOneSchemaRule checks that the schema and the decoder
+// both reject each fixture, and that each names the expected field.
+func TestInvalidFixturesBreakOneSchemaRule(t *testing.T) {
+	schema := loadSchema(t)
+	manifest := loadManifest(t)
+	names := fixtureNames(t, "invalid")
+	if got := sortedKeys(manifest.Invalid); !equalStrings(got, names) {
+		t.Fatalf("manifest lists %v, directory holds %v", got, names)
+	}
+	for _, name := range names {
+		expect := manifest.Invalid[name]
+		t.Run(name, func(t *testing.T) {
+			data := readFixture(t, filepath.Join(fixtureDir, "invalid", name))
+			err := schemaVerdict(t, schema, data)
+			if err == nil {
+				t.Fatal("schema accepts an invalid fixture")
+			}
+			if !strings.Contains(err.Error(), expect.SchemaField) {
+				t.Fatalf("schema error does not name %q: %v", expect.SchemaField, err)
+			}
+			_, err = Decode(data)
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("Decode accepted an invalid fixture: %v", err)
+			}
+			if !strings.HasPrefix(err.Error(), errPrefix+expect.DecoderField+": ") {
+				t.Fatalf("decoder error does not start with field %q: %v", expect.DecoderField, err)
+			}
+		})
+	}
+}
+
+// TestInvalidDecoderFixturesBreakOneDecoderRule checks fixtures the schema cannot
+// reject: the schema must accept each, and the decoder must name the field.
+func TestInvalidDecoderFixturesBreakOneDecoderRule(t *testing.T) {
+	schema := loadSchema(t)
+	manifest := loadManifest(t)
+	names := fixtureNames(t, "invalid-decoder")
+	if got := sortedKeys(manifest.InvalidDecoder); !equalStrings(got, names) {
+		t.Fatalf("manifest lists %v, directory holds %v", got, names)
+	}
+	for _, name := range names {
+		expect := manifest.InvalidDecoder[name]
+		t.Run(name, func(t *testing.T) {
+			data := readFixture(t, filepath.Join(fixtureDir, "invalid-decoder", name))
+			if err := schemaVerdict(t, schema, data); err != nil {
+				t.Fatalf("schema rejects a decoder-only fixture: %v", err)
+			}
+			_, err := Decode(data)
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("Decode accepted a decoder-only fixture: %v", err)
+			}
+			if !strings.HasPrefix(err.Error(), errPrefix+expect.DecoderField+": ") {
+				t.Fatalf("decoder error does not start with field %q: %v", expect.DecoderField, err)
+			}
+		})
+	}
+}
+
+// TestAnomalyFixtureFieldsAndCanonicalPayload pins what the Python producer wrote
+// (field values, UTC parsing, and the RFC 8785 bytes that content_sha256 covers).
+func TestAnomalyFixtureFieldsAndCanonicalPayload(t *testing.T) {
+	data := readFixture(t, filepath.Join(fixtureDir, "valid", "py-anomaly-detected.json"))
+	env, err := Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.EventID != "5b7e2f1a-9c3d-4e8f-a1b2-c3d4e5f6a7b8" || env.IdempotencyKey != env.EventID {
+		t.Fatalf("event identity: %q / %q", env.EventID, env.IdempotencyKey)
+	}
+	if env.SiteID != "site-a" || env.CollectorID != "collector-01" || env.TenantID != "tenant-acme" {
+		t.Fatalf("identity fields: site=%q collector=%q tenant=%q", env.SiteID, env.CollectorID, env.TenantID)
+	}
+	if want := time.Date(2026, 11, 30, 23, 59, 59, 500000000, time.UTC); !env.OccurredAt.Equal(want) {
+		t.Fatalf("occurred_at = %s, want %s", env.OccurredAt, want)
+	}
+	if env.Producer == nil || env.Producer.Service != "collector" || env.Producer.Version != "2.0.0" {
+		t.Fatalf("producer = %+v", env.Producer)
+	}
+
+	// The same string the Python test asserts for canonical_json(payload).
+	want := "{\"delta\":-42,\"metric\":\"latency_ms\",\"note\":\"naive é   quote\\\" back\\\\slash \\u0001 tab\\t\"," +
+		"\"score\":87,\"tags\":[\"link\",\"uplink\"],\"window\":{\"end_ms\":9007199254740991,\"start_ms\":1}," +
+		"\"\U0001F600\":\"astral\",\"￿\":\"bmp-high\"}"
+	got, err := canonicalPayload(env.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("canonical payload mismatch:\n got %s\nwant %s", got, want)
+	}
+}
+
+func sortedKeys(m map[string]fixtureExpectation) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

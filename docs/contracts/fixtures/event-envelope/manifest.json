@@ -1,0 +1,107 @@
+{
+  "invalid": {
+    "collector-id-null.json": {
+      "decoder_field": "collector_id",
+      "schema_field": "collector_id"
+    },
+    "content-sha256-uppercase.json": {
+      "decoder_field": "content_sha256",
+      "schema_field": "content_sha256"
+    },
+    "correlation-id-not-uuid.json": {
+      "decoder_field": "correlation_id",
+      "schema_field": "correlation_id"
+    },
+    "event-id-uppercase.json": {
+      "decoder_field": "event_id",
+      "schema_field": "event_id"
+    },
+    "event-id-uuid-version-1.json": {
+      "decoder_field": "event_id",
+      "schema_field": "event_id"
+    },
+    "event-type-without-dot.json": {
+      "decoder_field": "event_type",
+      "schema_field": "event_type"
+    },
+    "missing-event-id.json": {
+      "decoder_field": "event_id",
+      "schema_field": "event_id"
+    },
+    "missing-payload.json": {
+      "decoder_field": "payload",
+      "schema_field": "payload"
+    },
+    "observed-at-missing-designator.json": {
+      "decoder_field": "observed_at",
+      "schema_field": "observed_at"
+    },
+    "observed-at-month-13.json": {
+      "decoder_field": "observed_at",
+      "schema_field": "observed_at"
+    },
+    "occurred-at-non-utc-offset.json": {
+      "decoder_field": "occurred_at",
+      "schema_field": "occurred_at"
+    },
+    "payload-is-array.json": {
+      "decoder_field": "payload",
+      "schema_field": "payload"
+    },
+    "producer-extra-field.json": {
+      "decoder_field": "producer",
+      "schema_field": "producer"
+    },
+    "producer-missing-version.json": {
+      "decoder_field": "producer",
+      "schema_field": "producer"
+    },
+    "schema-version-2.json": {
+      "decoder_field": "schema_version",
+      "schema_field": "schema_version"
+    },
+    "schema-version-string.json": {
+      "decoder_field": "schema_version",
+      "schema_field": "schema_version"
+    },
+    "site-id-too-long.json": {
+      "decoder_field": "site_id",
+      "schema_field": "site_id"
+    },
+    "site-id-uppercase.json": {
+      "decoder_field": "site_id",
+      "schema_field": "site_id"
+    },
+    "tenant-id-empty.json": {
+      "decoder_field": "tenant_id",
+      "schema_field": "tenant_id"
+    },
+    "unknown-top-level-field.json": {
+      "decoder_field": "document",
+      "schema_field": "extra"
+    }
+  },
+  "invalid_decoder": {
+    "checksum-mismatch.json": {
+      "decoder_field": "content_sha256"
+    },
+    "duplicate-key-payload.json": {
+      "decoder_field": "document"
+    },
+    "duplicate-key-top-level.json": {
+      "decoder_field": "document"
+    },
+    "float-payload-number.json": {
+      "decoder_field": "payload"
+    },
+    "idempotency-key-mismatch.json": {
+      "decoder_field": "idempotency_key"
+    },
+    "lone-surrogate.json": {
+      "decoder_field": "document"
+    },
+    "out-of-range-integer.json": {
+      "decoder_field": "payload"
+    }
+  }
+}
