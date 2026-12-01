@@ -2,6 +2,7 @@ package envelope
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,10 +17,21 @@ import (
 // contractDir is relative to this package: backend/ingest/internal/envelope.
 const contractDir = "../../../../docs/contracts"
 
-// Shared fixtures: the Python producer (collector/events/envelope.py) generates
-// the valid/ files and the invalid/ files are generated from the same contract,
-// so both languages must agree on every one of them.
+// Shared fixtures. The Python producer (collector/events/envelope.py) writes the
+// valid/ files, and collector/tests/events/test_fixtures.py generates every file
+// here and checks it byte for byte. manifest.json gives the expected error field
+// for each invalid fixture; the Python test reads the same file.
 const fixtureDir = contractDir + "/fixtures/event-envelope"
+
+type fixtureExpectation struct {
+	SchemaField  string `json:"schema_field"`
+	DecoderField string `json:"decoder_field"`
+}
+
+type fixtureManifest struct {
+	Invalid        map[string]fixtureExpectation `json:"invalid"`
+	InvalidDecoder map[string]fixtureExpectation `json:"invalid_decoder"`
+}
 
 func loadSchema(t *testing.T) *jsonschema.Schema {
 	t.Helper()
@@ -37,7 +49,18 @@ func loadSchema(t *testing.T) *jsonschema.Schema {
 	return schema
 }
 
-func fixtureFiles(t *testing.T, kind string) []string {
+func loadManifest(t *testing.T) fixtureManifest {
+	t.Helper()
+	var manifest fixtureManifest
+	data := readFixture(t, filepath.Join(fixtureDir, "manifest.json"))
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	return manifest
+}
+
+// fixtureNames returns the file names in one fixture directory, sorted.
+func fixtureNames(t *testing.T, kind string) []string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(fixtureDir, kind, "*.json"))
 	if err != nil {
@@ -46,8 +69,12 @@ func fixtureFiles(t *testing.T, kind string) []string {
 	if len(files) == 0 {
 		t.Fatalf("no %s fixtures under %s", kind, fixtureDir)
 	}
-	sort.Strings(files)
-	return files
+	names := make([]string, 0, len(files))
+	for _, file := range files {
+		names = append(names, filepath.Base(file))
+	}
+	sort.Strings(names)
+	return names
 }
 
 func readFixture(t *testing.T, path string) []byte {
@@ -71,13 +98,12 @@ func schemaVerdict(t *testing.T, schema *jsonschema.Schema, data []byte) error {
 func TestValidFixturesSatisfySchemaAndDecode(t *testing.T) {
 	schema := loadSchema(t)
 	pythonProduced := 0
-	for _, path := range fixtureFiles(t, "valid") {
-		name := filepath.Base(path)
+	for _, name := range fixtureNames(t, "valid") {
 		if strings.HasPrefix(name, "py-") {
 			pythonProduced++
 		}
 		t.Run(name, func(t *testing.T) {
-			data := readFixture(t, path)
+			data := readFixture(t, filepath.Join(fixtureDir, "valid", name))
 			if err := schemaVerdict(t, schema, data); err != nil {
 				t.Fatalf("schema rejects a valid fixture: %v", err)
 			}
@@ -91,17 +117,59 @@ func TestValidFixturesSatisfySchemaAndDecode(t *testing.T) {
 	}
 }
 
-func TestInvalidFixturesAreRejectedBySchemaAndDecode(t *testing.T) {
+// TestInvalidFixturesBreakOneSchemaRule checks that the schema and the decoder
+// both reject each fixture, and that each names the expected field.
+func TestInvalidFixturesBreakOneSchemaRule(t *testing.T) {
 	schema := loadSchema(t)
-	for _, path := range fixtureFiles(t, "invalid") {
-		t.Run(filepath.Base(path), func(t *testing.T) {
-			data := readFixture(t, path)
-			if err := schemaVerdict(t, schema, data); err == nil {
+	manifest := loadManifest(t)
+	names := fixtureNames(t, "invalid")
+	if got := sortedKeys(manifest.Invalid); !equalStrings(got, names) {
+		t.Fatalf("manifest lists %v, directory holds %v", got, names)
+	}
+	for _, name := range names {
+		expect := manifest.Invalid[name]
+		t.Run(name, func(t *testing.T) {
+			data := readFixture(t, filepath.Join(fixtureDir, "invalid", name))
+			err := schemaVerdict(t, schema, data)
+			if err == nil {
 				t.Fatal("schema accepts an invalid fixture")
 			}
-			env, err := Decode(data)
+			if !strings.Contains(err.Error(), expect.SchemaField) {
+				t.Fatalf("schema error does not name %q: %v", expect.SchemaField, err)
+			}
+			_, err = Decode(data)
 			if !errors.Is(err, ErrInvalid) {
-				t.Fatalf("Decode accepted an invalid fixture: err=%v env=%+v", err, env)
+				t.Fatalf("Decode accepted an invalid fixture: %v", err)
+			}
+			if !strings.Contains(err.Error(), expect.DecoderField) {
+				t.Fatalf("decoder error does not name %q: %v", expect.DecoderField, err)
+			}
+		})
+	}
+}
+
+// TestInvalidDecoderFixturesBreakOneDecoderRule checks fixtures the schema cannot
+// reject: the schema must accept each, and the decoder must name the field.
+func TestInvalidDecoderFixturesBreakOneDecoderRule(t *testing.T) {
+	schema := loadSchema(t)
+	manifest := loadManifest(t)
+	names := fixtureNames(t, "invalid-decoder")
+	if got := sortedKeys(manifest.InvalidDecoder); !equalStrings(got, names) {
+		t.Fatalf("manifest lists %v, directory holds %v", got, names)
+	}
+	for _, name := range names {
+		expect := manifest.InvalidDecoder[name]
+		t.Run(name, func(t *testing.T) {
+			data := readFixture(t, filepath.Join(fixtureDir, "invalid-decoder", name))
+			if err := schemaVerdict(t, schema, data); err != nil {
+				t.Fatalf("schema rejects a decoder-only fixture: %v", err)
+			}
+			_, err := Decode(data)
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("Decode accepted a decoder-only fixture: %v", err)
+			}
+			if !strings.Contains(err.Error(), expect.DecoderField) {
+				t.Fatalf("decoder error does not name %q: %v", expect.DecoderField, err)
 			}
 		})
 	}
@@ -139,4 +207,25 @@ func TestAnomalyFixtureFieldsAndCanonicalPayload(t *testing.T) {
 	if string(got) != want {
 		t.Fatalf("canonical payload mismatch:\n got %s\nwant %s", got, want)
 	}
+}
+
+func sortedKeys(m map[string]fixtureExpectation) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

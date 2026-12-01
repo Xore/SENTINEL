@@ -89,8 +89,14 @@ func Decode(data []byte) (*Envelope, error) {
 	if !utf8.Valid(data) {
 		return nil, invalid("document", "is not valid UTF-8")
 	}
-	if err := rejectDuplicateKeys(data); err != nil {
+	if err := rejectLoneSurrogates(data); err != nil {
 		return nil, invalid("document", err.Error())
+	}
+	if err := rejectDuplicateKeys(data); err != nil {
+		if errors.Is(err, errDuplicateMember) {
+			return nil, invalid("document", err.Error())
+		}
+		return nil, invalid("document", errMalformedJSON.Error())
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
@@ -165,7 +171,7 @@ func checkMembers(fields map[string]json.RawMessage) error {
 	}
 	for name := range fields {
 		if !known[name] {
-			return invalid(name, "unknown field")
+			return invalid("document", "unknown top-level member")
 		}
 	}
 	for _, name := range requiredFields {
@@ -210,7 +216,7 @@ func decodeProducer(raw json.RawMessage) (*Producer, error) {
 	}
 	for name := range members {
 		if name != "service" && name != "version" {
-			return nil, invalid("producer", "unknown field "+name)
+			return nil, invalid("producer", "unknown member")
 		}
 	}
 	service, err := boundedString(members, "service", "producer.service", 64)

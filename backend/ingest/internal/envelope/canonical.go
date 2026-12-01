@@ -16,7 +16,20 @@ import (
 // represents exactly (RFC 7493 I-JSON). Payload numbers are limited to it.
 const maxSafeInteger = 1<<53 - 1
 
+// Fixed error values. Their text names a rule, never the input, so a rejected
+// document cannot leak through an error message into logs.
+var (
+	errMalformedJSON   = errors.New("not valid JSON")
+	errDuplicateMember = errors.New("duplicate object member name")
+	errLoneSurrogate   = errors.New("lone surrogate escape")
+	errNotInteger      = errors.New("numbers must be integers")
+	errOutOfRange      = errors.New("integer is outside the safe range +/-(2**53-1)")
+)
+
 var integerLiteralRE = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+
+// escapeRE matches each backslash escape: `\uXXXX`, or one escaped character.
+var escapeRE = regexp.MustCompile(`(?s)\\(u[0-9a-fA-F]{4}|.)`)
 
 // canonicalPayload returns the RFC 8785 (JCS) encoding of a payload object, the
 // exact bytes covered by content_sha256. Numbers must be integers within the
@@ -27,7 +40,7 @@ func canonicalPayload(raw json.RawMessage) ([]byte, error) {
 	dec.UseNumber()
 	var value any
 	if err := dec.Decode(&value); err != nil {
-		return nil, fmt.Errorf("payload: %w", err)
+		return nil, errMalformedJSON
 	}
 	var buf bytes.Buffer
 	if err := writeCanonical(&buf, value); err != nil {
@@ -84,7 +97,7 @@ func writeCanonical(buf *bytes.Buffer, value any) error {
 		}
 		buf.WriteByte('}')
 	default:
-		return fmt.Errorf("payload: unsupported JSON value %T", value)
+		return errors.New("unsupported JSON value")
 	}
 	return nil
 }
@@ -92,11 +105,11 @@ func writeCanonical(buf *bytes.Buffer, value any) error {
 func canonicalInteger(n json.Number) (string, error) {
 	text := n.String()
 	if !integerLiteralRE.MatchString(text) {
-		return "", fmt.Errorf("payload numbers must be integers, not %q", text)
+		return "", errNotInteger
 	}
 	value, err := strconv.ParseInt(text, 10, 64)
 	if err != nil || value > maxSafeInteger || value < -maxSafeInteger {
-		return "", fmt.Errorf("payload integer %q is outside +/-(2**53-1)", text)
+		return "", errOutOfRange
 	}
 	return strconv.FormatInt(value, 10), nil
 }
@@ -146,6 +159,44 @@ func utf16Less(a, b string) bool {
 	return len(ua) < len(ub)
 }
 
+// rejectLoneSurrogates fails on a `\uD800`-style escape that is not part of a
+// valid high/low surrogate pair. encoding/json would replace it with U+FFFD, and
+// the Python producer rejects it, so both sides refuse it.
+func rejectLoneSurrogates(data []byte) error {
+	matches := escapeRE.FindAllSubmatchIndex(data, -1)
+	for i := 0; i < len(matches); i++ {
+		code, ok := escapedUnit(data, matches[i])
+		if !ok || code < 0xD800 || code > 0xDFFF {
+			continue
+		}
+		if code >= 0xDC00 {
+			return errLoneSurrogate
+		}
+		if i+1 >= len(matches) || matches[i+1][0] != matches[i][1] {
+			return errLoneSurrogate
+		}
+		low, ok := escapedUnit(data, matches[i+1])
+		if !ok || low < 0xDC00 || low > 0xDFFF {
+			return errLoneSurrogate
+		}
+		i++
+	}
+	return nil
+}
+
+// escapedUnit returns the UTF-16 code unit of a `\uXXXX` match, if it is one.
+func escapedUnit(data []byte, match []int) (int, bool) {
+	start, end := match[2], match[3]
+	if start < 0 || end-start != 5 || data[start] != 'u' {
+		return 0, false
+	}
+	value, err := strconv.ParseUint(string(data[start+1:end]), 16, 16)
+	if err != nil {
+		return 0, false
+	}
+	return int(value), true
+}
+
 // rejectDuplicateKeys walks the whole document and fails on any object that
 // repeats a member name. encoding/json silently keeps the last value; the
 // Python producer rejects duplicates, so the consumer must too.
@@ -156,7 +207,7 @@ func rejectDuplicateKeys(data []byte) error {
 		return err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("trailing data after JSON value")
+		return errMalformedJSON
 	}
 	return nil
 }
@@ -164,7 +215,7 @@ func rejectDuplicateKeys(data []byte) error {
 func walkValue(dec *json.Decoder) error {
 	tok, err := dec.Token()
 	if err != nil {
-		return err
+		return errMalformedJSON
 	}
 	delim, ok := tok.(json.Delim)
 	if !ok {
@@ -176,11 +227,11 @@ func walkValue(dec *json.Decoder) error {
 		for dec.More() {
 			keyTok, err := dec.Token()
 			if err != nil {
-				return err
+				return errMalformedJSON
 			}
 			key, _ := keyTok.(string)
 			if _, dup := seen[key]; dup {
-				return fmt.Errorf("duplicate object key %q", key)
+				return errDuplicateMember
 			}
 			seen[key] = struct{}{}
 			if err := walkValue(dec); err != nil {
@@ -194,7 +245,9 @@ func walkValue(dec *json.Decoder) error {
 			}
 		}
 	}
-	// Consume the closing delimiter (or nothing for a scalar, handled above).
-	_, err = dec.Token()
-	return err
+	// Consume the closing delimiter.
+	if _, err := dec.Token(); err != nil {
+		return errMalformedJSON
+	}
+	return nil
 }

@@ -178,7 +178,7 @@ func TestRequiredAndOptionalFieldRules(t *testing.T) {
 
 	unknown := baseDoc(t, `{}`, `{}`)
 	unknown["extra"] = true
-	mustReject(t, encode(t, unknown), "extra")
+	mustReject(t, encode(t, unknown), "document")
 
 	nullTenant := baseDoc(t, `{}`, `{}`)
 	nullTenant["tenant_id"] = nil
@@ -203,17 +203,86 @@ func TestProducerMustHaveExactlyServiceAndVersion(t *testing.T) {
 	mustReject(t, encode(t, extra), "producer")
 }
 
+// TestErrorsNameTheFieldWithoutEchoingTheValue checks every rejection path that
+// sees attacker-controlled input: scalar values, numbers, member names and
+// document-level defects. Each error must name the field or the document part
+// and must not repeat the secret token.
 func TestErrorsNameTheFieldWithoutEchoingTheValue(t *testing.T) {
-	doc := baseDoc(t, `{}`, `{}`)
-	doc["site_id"] = "Secret-Site-Value"
-	_, err := Decode(encode(t, doc))
-	if err == nil {
-		t.Fatal("uppercase site_id accepted")
+	const token = "SECRETTOKEN7"
+	tokenDoc := func(mutate func(map[string]any)) []byte {
+		doc := baseDoc(t, `{}`, `{}`)
+		mutate(doc)
+		return encode(t, doc)
 	}
-	if strings.Contains(err.Error(), "Secret-Site-Value") {
-		t.Fatalf("error echoes the rejected value: %v", err)
+	cases := map[string]struct {
+		data  []byte
+		field string
+	}{
+		"site_id pattern": {tokenDoc(func(d map[string]any) { d["site_id"] = token }), "site_id"},
+		"tenant_id null":  {tokenDoc(func(d map[string]any) { d["tenant_id"] = nil }), "tenant_id"},
+		"unknown member":  {tokenDoc(func(d map[string]any) { d[token] = 1 }), "document"},
+		"unknown producer member": {tokenDoc(func(d map[string]any) {
+			d["producer"] = map[string]any{"service": "s", "version": "1", token: "x"}
+		}), "producer"},
+		"schema_version string": {tokenDoc(func(d map[string]any) { d["schema_version"] = token }), "schema_version"},
+		"float payload number": {[]byte(strings.Replace(string(tokenDoc(func(d map[string]any) {
+			d["payload"] = json.RawMessage(`{}`)
+		})), `"payload":{}`, `"payload":{"x":7.123456789}`, 1)), "payload"},
+		"out-of-range payload integer": {[]byte(strings.Replace(string(tokenDoc(func(d map[string]any) {
+			d["payload"] = json.RawMessage(`{}`)
+		})), `"payload":{}`, `"payload":{"x":90071992547409920001}`, 1)), "payload"},
+		"duplicate payload key": {[]byte(strings.Replace(string(tokenDoc(func(d map[string]any) {
+			d["payload"] = json.RawMessage(`{}`)
+		})), `"payload":{}`, `"payload":{"`+token+`":1,"`+token+`":2}`, 1)), "document"},
+		"syntax error": {[]byte(`{"` + token + `": }`), "document"},
 	}
-	if !strings.Contains(err.Error(), "site_id") {
-		t.Fatalf("error does not name the field: %v", err)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Decode(tc.data)
+			if err == nil {
+				t.Fatal("document accepted")
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, tc.field) {
+				t.Fatalf("error %q does not name %q", msg, tc.field)
+			}
+			for _, secret := range []string{token, "7.123456789", "90071992547409920001"} {
+				if strings.Contains(msg, secret) {
+					t.Fatalf("error %q echoes input %q", msg, secret)
+				}
+			}
+		})
 	}
+}
+
+// TestLoneSurrogateEscapesAreRejectedInDocuments pins the Go side of the shared
+// rule: a surrogate escape must be half of a valid pair.
+func TestLoneSurrogateEscapesAreRejectedInDocuments(t *testing.T) {
+	for _, escape := range []string{`\ud800`, `\udc00`, `\ud800x`, `\ud800\u0041`, `\ud800\ud800`} {
+		data := []byte(strings.Replace(string(encode(t, baseDoc(t, `{}`, `{}`))), `"payload":{}`, `"payload":{"s":"`+escape+`"}`, 1))
+		mustReject(t, data, "document")
+	}
+}
+
+func TestValidSurrogatePairDecodesToTheCodePoint(t *testing.T) {
+	// Same content_sha256 as the literal emoji: the pair is just a spelling of U+1F600.
+	emoji := "\U0001F600"
+	literal := encode(t, baseDoc(t, `{"s":"`+emoji+`"}`, `{"s":"`+emoji+`"}`))
+	escaped := strings.Replace(string(literal), emoji, `\ud83d\ude00`, 1)
+	if _, err := Decode([]byte(escaped)); err != nil {
+		t.Fatalf("valid pair rejected: %v", err)
+	}
+}
+
+func TestEscapedBackslashBeforeUIsNotASurrogateEscape(t *testing.T) {
+	doc := baseDoc(t, `{"s":"\\ud800"}`, `{"s":"\\ud800"}`)
+	if _, err := Decode(encode(t, doc)); err != nil {
+		t.Fatalf("escaped backslash rejected: %v", err)
+	}
+}
+
+func TestIntegerLiteralBeyondDecoderLimitIsRejectedAsPayloadError(t *testing.T) {
+	digits := strings.Repeat("1", 5000)
+	data := []byte(strings.Replace(string(encode(t, baseDoc(t, `{}`, `{}`))), `"payload":{}`, `"payload":{"x":`+digits+`}`, 1))
+	mustReject(t, data, "payload")
 }
