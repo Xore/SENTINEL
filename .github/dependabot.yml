@@ -36,6 +36,31 @@ updates:
         update-types: ["version-update:semver-major"]
 
   # ───────────────────────────────────────────────────────────────────────────
+  # Docker — backend service images (FROM lines pinned by digest).
+  # Bumps the distroless runtime base and the golang build base.
+  # ───────────────────────────────────────────────────────────────────────────
+  - package-ecosystem: docker
+    directories:
+      - /backend/ingest
+      - /backend/api
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - ci
+    commit-message:
+      prefix: "deps(docker)"
+    groups:
+      docker-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  # ───────────────────────────────────────────────────────────────────────────
   # GitHub Actions — .github/workflows/
   # Pins floating @vN tags to immutable commit SHAs.
   # Major bumps allowed: v3→v4→v5 for actions are routine and safe.
