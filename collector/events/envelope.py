@@ -11,8 +11,11 @@ never trusted from input.
 
 Canonicalization follows RFC 8785 (JCS) and is restricted to what the Go consumer
 (`backend/ingest/internal/envelope`) also implements: payload numbers must be
-integers within +/-(2**53 - 1), and floats, NaN, Infinity and duplicate object
-keys are rejected.
+integers within +/-(2**53 - 1), and floats, NaN, Infinity, duplicate object
+member names and lone surrogate escapes are rejected.
+
+Error messages name the field, or the document or payload as a whole. They never
+repeat a rejected value or an attacker-chosen member name.
 """
 
 from __future__ import annotations
@@ -37,6 +40,8 @@ _TIMESTAMP_RE = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z"
 )
 _SHA256_RE = re.compile(r"[a-f0-9]{64}")
+# Every backslash escape in a JSON text: `\uXXXX`, or a single escaped character.
+_ESCAPE_RE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.DOTALL)
 
 _TOP_LEVEL_FIELDS = frozenset(
     {
@@ -75,33 +80,45 @@ class EventEnvelopeError(ValueError):
     """An event envelope violates docs/contracts/EVENTS.md or schema_version 1."""
 
 
+class _NonIntegerNumber:
+    """Placeholder for a float or non-finite literal seen while parsing.
+
+    The parser cannot tell where a literal sits, so it returns this instead of
+    raising. Validation then reports the field that holds it (for example
+    `payload`), and the literal itself is never echoed.
+    """
+
+
+_NON_INTEGER = _NonIntegerNumber()
+
+
 def _check_str(value: object, name: str) -> str:
     if not isinstance(value, str):
-        raise EventEnvelopeError(f"{name} must be a string, got {type(value).__name__}")
+        raise EventEnvelopeError(f"{name} must be a string")
     return value
 
 
 def _check_pattern(value: object, name: str, pattern: re.Pattern[str]) -> str:
     text = _check_str(value, name)
     if not pattern.fullmatch(text):
-        raise EventEnvelopeError(f"{name} does not match the contract: {text!r}")
+        raise EventEnvelopeError(f"{name} does not match the contract")
     return text
 
 
 def _check_bounded(value: object, name: str, max_length: int) -> str:
     text = _check_str(value, name)
     if not 1 <= len(text) <= max_length:
-        raise EventEnvelopeError(f"{name} must be 1-{max_length} characters: got {len(text)}")
+        raise EventEnvelopeError(f"{name} must be 1-{max_length} characters")
     return text
 
 
 def _check_utc(value: object, name: str) -> datetime:
     if not isinstance(value, datetime) or value.tzinfo is None:
-        raise EventEnvelopeError(f"{name} must be an aware UTC datetime: got {value!r}")
+        raise EventEnvelopeError(f"{name} must be an aware UTC datetime")
     if value.utcoffset() != UTC.utcoffset(None):
-        raise EventEnvelopeError(f"{name} must be in UTC: got {value!r}")
+        raise EventEnvelopeError(f"{name} must be in UTC")
     if value.year < 1000:
-        raise EventEnvelopeError(f"{name} year must be four digits: got {value.year}")
+        raise EventEnvelopeError(f"{name} year must be four digits")
     return value
 
 
@@ -114,24 +131,54 @@ def _parse_timestamp(value: object, name: str) -> datetime:
     try:
         return datetime.fromisoformat(text[:-1] + "+00:00")
     except ValueError as exc:
-        raise EventEnvelopeError(f"{name} is not a valid timestamp: {text!r}") from exc
+        raise EventEnvelopeError(f"{name} is not a valid timestamp") from exc
 
 
-def _no_float(literal: str) -> object:
-    raise EventEnvelopeError(f"numbers must be integers, not {literal!r}")
+def _no_float(_literal: str) -> object:
+    return _NON_INTEGER
 
 
-def _no_constant(name: str) -> object:
-    raise EventEnvelopeError(f"non-finite number {name} is not allowed")
+def _no_constant(_name: str) -> object:
+    return _NON_INTEGER
 
 
 def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise EventEnvelopeError(f"duplicate object key {key!r}")
+            raise EventEnvelopeError("document: duplicate object member name")
         result[key] = value
     return result
+
+
+def _escaped_code_unit(match: re.Match[str]) -> int | None:
+    token = match.group(1)
+    if len(token) == 5 and token[0] == "u":
+        return int(token[1:], 16)
+    return None
+
+
+def _reject_lone_surrogates(text: str) -> None:
+    """Fail on a `\\uD800`-style escape that is not part of a valid surrogate pair.
+
+    `json.loads` would keep such a value, while the Go decoder replaces it with
+    U+FFFD. Rejecting it up front keeps the two implementations in step.
+    """
+    escapes = list(_ESCAPE_RE.finditer(text))
+    index = 0
+    while index < len(escapes):
+        code = _escaped_code_unit(escapes[index])
+        if code is None or not 0xD800 <= code <= 0xDFFF:
+            index += 1
+            continue
+        if 0xDC00 <= code:
+            raise EventEnvelopeError("document: lone surrogate escape")
+        following = escapes[index + 1] if index + 1 < len(escapes) else None
+        low = _escaped_code_unit(following) if following is not None else None
+        adjacent = following is not None and following.start() == escapes[index].end()
+        if low is None or not adjacent or not 0xDC00 <= low <= 0xDFFF:
+            raise EventEnvelopeError("document: lone surrogate escape")
+        index += 2
 
 
 _STRING_ESCAPES = {
@@ -162,12 +209,14 @@ def _canonical_string(text: str) -> str:
     return '"' + "".join(parts) + '"'
 
 
-def _utf16_sort_key(key: str) -> bytes:
+def _utf16_sort_key(key: object) -> bytes:
     """RFC 8785 sorts object members by UTF-16 code units, not by code point."""
+    if not isinstance(key, str):
+        raise EventEnvelopeError("object member names must be strings")
     try:
         return key.encode("utf-16-be")
     except UnicodeEncodeError as exc:
-        raise EventEnvelopeError("object keys must be valid Unicode") from exc
+        raise EventEnvelopeError("object member names must be valid Unicode") from exc
 
 
 def canonical_json(value: object) -> str:
@@ -176,28 +225,22 @@ def canonical_json(value: object) -> str:
         return "null"
     if isinstance(value, bool):
         return "true" if value else "false"
+    if value is _NON_INTEGER or isinstance(value, float):
+        raise EventEnvelopeError("numbers must be integers")
     if isinstance(value, int):
         if abs(value) > MAX_SAFE_INTEGER:
-            raise EventEnvelopeError(f"integer {value} is outside +/-(2**53-1)")
+            raise EventEnvelopeError("integer is outside the safe range +/-(2**53-1)")
         return str(value)
-    if isinstance(value, float):
-        raise EventEnvelopeError(f"numbers must be integers, not float {value!r}")
     if isinstance(value, str):
         return _canonical_string(value)
     if isinstance(value, list):
         return "[" + ",".join(canonical_json(item) for item in value) + "]"
     if isinstance(value, dict):
         members: list[str] = []
-        for key in sorted(value, key=_utf16_sort_key_checked):
+        for key in sorted(value, key=_utf16_sort_key):
             members.append(f"{_canonical_string(key)}:{canonical_json(value[key])}")
         return "{" + ",".join(members) + "}"
-    raise EventEnvelopeError(f"not a JSON value: {type(value).__name__}")
-
-
-def _utf16_sort_key_checked(key: object) -> bytes:
-    if not isinstance(key, str):
-        raise EventEnvelopeError(f"object keys must be strings, got {type(key).__name__}")
-    return _utf16_sort_key(key)
+    raise EventEnvelopeError(f"unsupported JSON value type: {type(value).__name__}")
 
 
 @dataclass(frozen=True)
@@ -248,7 +291,11 @@ class EventEnvelope:  # pylint: disable=too-many-instance-attributes
             raise EventEnvelopeError("payload must be a JSON object")
         if self.producer is not None and not isinstance(self.producer, Producer):
             raise EventEnvelopeError("producer must be a Producer")
-        digest = hashlib.sha256(canonical_json(self.payload).encode("utf-8")).hexdigest()
+        try:
+            canonical = canonical_json(self.payload)
+        except EventEnvelopeError as exc:
+            raise EventEnvelopeError(f"payload: {exc}") from exc
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         object.__setattr__(self, "content_sha256", digest)
 
     @property
@@ -318,7 +365,8 @@ class EventEnvelope:  # pylint: disable=too-many-instance-attributes
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise EventEnvelopeError("envelope is not valid UTF-8") from exc
+            raise EventEnvelopeError("document is not valid UTF-8") from exc
+        _reject_lone_surrogates(text)
         try:
             obj = json.loads(
                 text,
@@ -326,23 +374,28 @@ class EventEnvelope:  # pylint: disable=too-many-instance-attributes
                 parse_constant=_no_constant,
                 object_pairs_hook=_no_duplicate_keys,
             )
+        except EventEnvelopeError:
+            raise
         except json.JSONDecodeError as exc:
-            raise EventEnvelopeError(f"envelope is not valid JSON: {exc}") from exc
+            raise EventEnvelopeError("document is not valid JSON") from exc
+        except ValueError as exc:
+            # The only other ValueError here is the interpreter's cap on integer
+            # literal length (sys.get_int_max_str_digits).
+            raise EventEnvelopeError("document: number literal exceeds the decoder limit") from exc
         return cls.from_dict(obj)
 
     @classmethod
     def from_dict(cls, obj: Mapping[str, Any]) -> EventEnvelope:
         if not isinstance(obj, dict):
-            raise EventEnvelopeError("envelope must be a JSON object")
-        unknown = sorted(set(obj) - _TOP_LEVEL_FIELDS)
-        if unknown:
-            raise EventEnvelopeError(f"unknown envelope fields: {unknown}")
+            raise EventEnvelopeError("document must be a JSON object")
+        if set(obj) - _TOP_LEVEL_FIELDS:
+            raise EventEnvelopeError("document: unknown top-level member")
         missing = sorted(_REQUIRED_FIELDS - set(obj))
         if missing:
             raise EventEnvelopeError(f"missing required envelope fields: {missing}")
         version = obj["schema_version"]
         if isinstance(version, bool) or not isinstance(version, int) or version != SCHEMA_VERSION:
-            raise EventEnvelopeError(f"unsupported schema_version: {version!r}")
+            raise EventEnvelopeError("schema_version: unsupported version")
         payload = obj["payload"]
         if not isinstance(payload, dict):
             raise EventEnvelopeError("payload must be a JSON object")
@@ -377,9 +430,8 @@ def _optional_str(obj: Mapping[str, Any], key: str) -> str | None:
 def _parse_producer(value: object) -> Producer:
     if not isinstance(value, dict):
         raise EventEnvelopeError("producer must be a JSON object")
-    unknown = sorted(set(value) - _PRODUCER_FIELDS)
-    if unknown:
-        raise EventEnvelopeError(f"unknown producer fields: {unknown}")
+    if set(value) - _PRODUCER_FIELDS:
+        raise EventEnvelopeError("producer: unknown member")
     if set(value) != _PRODUCER_FIELDS:
         raise EventEnvelopeError("producer must have exactly service and version")
     return Producer(

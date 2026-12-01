@@ -172,7 +172,7 @@ def test_control_characters_are_escaped_but_other_characters_are_literal() -> No
 
 def test_from_json_rejects_duplicate_keys_at_any_depth() -> None:
     data = b'{"schema_version":1,"payload":{"a":1,"a":2}}'
-    with pytest.raises(EventEnvelopeError, match="duplicate object key"):
+    with pytest.raises(EventEnvelopeError, match="duplicate object member name"):
         EventEnvelope.from_json_bytes(data)
 
 
@@ -255,3 +255,88 @@ def test_anomaly_payload_canonical_form_matches_the_go_consumer() -> None:
         '"\U0001f600":"astral","\uffff":"bmp-high"}'
     )
     assert canonical_json(payload) == expected
+
+
+TOKEN = "SECRETTOKEN7"
+
+
+def _doc(payload_text: str = '{"score":3}', extra_member: str = "") -> bytes:
+    """A serialized envelope with the payload (or an extra member) swapped in."""
+    text = _envelope().to_json_bytes().decode("utf-8")
+    text = text.replace('"payload":{"score":3}', f'"payload":{payload_text}')
+    if extra_member:
+        text = text[:-1] + "," + extra_member + "}"
+    return text.encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("data", "field_name"),
+    [
+        (_doc(extra_member=f'"{TOKEN}":1'), "document"),
+        (_doc(payload_text=f'{{"{TOKEN}":1,"{TOKEN}":2}}'), "document"),
+        (_doc(payload_text='{"x":7.123456789}'), "payload"),
+        (_doc(payload_text='{"x":90071992547409920001}'), "payload"),
+        (_doc(payload_text='{"x":"\\ud800"}'), "document"),
+        (f'{{"{TOKEN}": }}'.encode(), "document"),
+    ],
+)
+def test_error_messages_name_the_field_without_echoing_the_input(
+    data: bytes, field_name: str
+) -> None:
+    with pytest.raises(EventEnvelopeError) as info:
+        EventEnvelope.from_json_bytes(data)
+    message = str(info.value)
+    assert field_name in message
+    for secret in (TOKEN, "7.123456789", "90071992547409920001"):
+        assert secret not in message
+
+
+@pytest.mark.parametrize(
+    ("overrides", "field_name"),
+    [
+        ({"schema_version": TOKEN}, "schema_version"),
+        ({"occurred_at": TOKEN}, "occurred_at"),
+        ({"producer": {"service": "s", "version": "1", TOKEN: "x"}}, "producer"),
+        ({TOKEN: 1}, "document"),
+    ],
+)
+def test_dict_errors_name_the_field_without_echoing_the_input(
+    overrides: dict[str, Any], field_name: str
+) -> None:
+    obj = _raw()
+    obj.update(overrides)
+    with pytest.raises(EventEnvelopeError) as info:
+        EventEnvelope.from_dict(obj)
+    assert field_name in str(info.value)
+    assert TOKEN not in str(info.value)
+
+
+def test_site_id_error_does_not_echo_the_rejected_value() -> None:
+    with pytest.raises(EventEnvelopeError) as info:
+        _envelope(site_id=TOKEN.upper())
+    assert "site_id" in str(info.value)
+    assert TOKEN.upper() not in str(info.value)
+
+
+@pytest.mark.parametrize("escape", ["\\ud800", "\\udc00", "\\ud800x", "\\ud800\\u0041"])
+def test_lone_surrogate_escapes_are_rejected_in_documents(escape: str) -> None:
+    with pytest.raises(EventEnvelopeError, match="lone surrogate"):
+        EventEnvelope.from_json_bytes(_doc(payload_text='{"s":"' + escape + '"}'))
+
+
+def test_valid_surrogate_pair_escape_is_accepted_and_decodes_to_the_code_point() -> None:
+    emoji = "\U0001f600"
+    data = _envelope(payload={"s": emoji}).to_json_bytes()
+    escaped = data.replace(emoji.encode("utf-8"), b"\\ud83d\\ude00")
+    assert escaped != data
+    assert EventEnvelope.from_json_bytes(escaped).payload == {"s": emoji}
+
+
+def test_escaped_backslash_before_u_is_not_a_surrogate_escape() -> None:
+    envelope = _envelope(payload={"s": "\\ud800"})
+    assert EventEnvelope.from_json_bytes(envelope.to_json_bytes()) == envelope
+
+
+def test_integer_literal_beyond_the_decoder_digit_limit_is_wrapped() -> None:
+    with pytest.raises(EventEnvelopeError, match="document"):
+        EventEnvelope.from_json_bytes(_doc(payload_text='{"x":' + "1" * 5000 + "}"))
