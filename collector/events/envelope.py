@@ -14,8 +14,9 @@ Canonicalization follows RFC 8785 (JCS) and is restricted to what the Go consume
 integers within +/-(2**53 - 1), and floats, NaN, Infinity, duplicate object
 member names and lone surrogate escapes are rejected.
 
-Error messages name the field, or the document or payload as a whole. They never
-repeat a rejected value or an attacker-chosen member name.
+Every error message starts with the field it concerns, `<field>: <reason>`, or
+with `document:` or `payload:` for whole-document and payload defects. Messages
+never repeat a rejected value or an attacker-chosen member name.
 """
 
 from __future__ import annotations
@@ -92,33 +93,37 @@ class _NonIntegerNumber:
 _NON_INTEGER = _NonIntegerNumber()
 
 
+def _fail(field_name: str, reason: str) -> EventEnvelopeError:
+    return EventEnvelopeError(f"{field_name}: {reason}")
+
+
 def _check_str(value: object, name: str) -> str:
     if not isinstance(value, str):
-        raise EventEnvelopeError(f"{name} must be a string")
+        raise _fail(name, "must be a string")
     return value
 
 
 def _check_pattern(value: object, name: str, pattern: re.Pattern[str]) -> str:
     text = _check_str(value, name)
     if not pattern.fullmatch(text):
-        raise EventEnvelopeError(f"{name} does not match the contract")
+        raise _fail(name, "does not match the contract")
     return text
 
 
 def _check_bounded(value: object, name: str, max_length: int) -> str:
     text = _check_str(value, name)
     if not 1 <= len(text) <= max_length:
-        raise EventEnvelopeError(f"{name} must be 1-{max_length} characters")
+        raise _fail(name, f"must be 1-{max_length} characters")
     return text
 
 
 def _check_utc(value: object, name: str) -> datetime:
     if not isinstance(value, datetime) or value.tzinfo is None:
-        raise EventEnvelopeError(f"{name} must be an aware UTC datetime")
+        raise _fail(name, "must be an aware UTC datetime")
     if value.utcoffset() != UTC.utcoffset(None):
-        raise EventEnvelopeError(f"{name} must be in UTC")
+        raise _fail(name, "must be in UTC")
     if value.year < 1000:
-        raise EventEnvelopeError(f"{name} year must be four digits")
+        raise _fail(name, "year must be four digits")
     return value
 
 
@@ -131,7 +136,7 @@ def _parse_timestamp(value: object, name: str) -> datetime:
     try:
         return datetime.fromisoformat(text[:-1] + "+00:00")
     except ValueError as exc:
-        raise EventEnvelopeError(f"{name} is not a valid timestamp") from exc
+        raise _fail(name, "is not a valid timestamp") from exc
 
 
 def _no_float(_literal: str) -> object:
@@ -146,7 +151,7 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise EventEnvelopeError("document: duplicate object member name")
+            raise _fail("document", "duplicate object member name")
         result[key] = value
     return result
 
@@ -172,12 +177,12 @@ def _reject_lone_surrogates(text: str) -> None:
             index += 1
             continue
         if 0xDC00 <= code:
-            raise EventEnvelopeError("document: lone surrogate escape")
+            raise _fail("document", "lone surrogate escape")
         following = escapes[index + 1] if index + 1 < len(escapes) else None
         low = _escaped_code_unit(following) if following is not None else None
         adjacent = following is not None and following.start() == escapes[index].end()
         if low is None or not adjacent or not 0xDC00 <= low <= 0xDFFF:
-            raise EventEnvelopeError("document: lone surrogate escape")
+            raise _fail("document", "lone surrogate escape")
         index += 2
 
 
@@ -277,7 +282,7 @@ class EventEnvelope:  # pylint: disable=too-many-instance-attributes
         _check_pattern(self.event_id, "event_id", _UUID_RE)
         _check_pattern(self.event_type, "event_type", _EVENT_TYPE_RE)
         if len(self.event_type) > 128:
-            raise EventEnvelopeError("event_type must be at most 128 characters")
+            raise _fail("event_type", "must be at most 128 characters")
         _check_utc(self.occurred_at, "occurred_at")
         _check_utc(self.observed_at, "observed_at")
         _check_pattern(self.site_id, "site_id", _DNS_LABEL_RE)
@@ -288,13 +293,15 @@ class EventEnvelope:  # pylint: disable=too-many-instance-attributes
         if self.correlation_id is not None:
             _check_pattern(self.correlation_id, "correlation_id", _UUID_RE)
         if not isinstance(self.payload, dict):
-            raise EventEnvelopeError("payload must be a JSON object")
+            raise _fail("payload", "must be a JSON object")
         if self.producer is not None and not isinstance(self.producer, Producer):
-            raise EventEnvelopeError("producer must be a Producer")
+            raise _fail("producer", "must be a Producer")
         try:
             canonical = canonical_json(self.payload)
         except EventEnvelopeError as exc:
-            raise EventEnvelopeError(f"payload: {exc}") from exc
+            raise _fail("payload", str(exc)) from exc
+        except RecursionError as exc:
+            raise _fail("payload", "nesting too deep") from exc
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         object.__setattr__(self, "content_sha256", digest)
 
@@ -365,7 +372,7 @@ class EventEnvelope:  # pylint: disable=too-many-instance-attributes
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise EventEnvelopeError("document is not valid UTF-8") from exc
+            raise _fail("document", "not valid UTF-8") from exc
         _reject_lone_surrogates(text)
         try:
             obj = json.loads(
@@ -377,28 +384,30 @@ class EventEnvelope:  # pylint: disable=too-many-instance-attributes
         except EventEnvelopeError:
             raise
         except json.JSONDecodeError as exc:
-            raise EventEnvelopeError("document is not valid JSON") from exc
+            raise _fail("document", "not valid JSON") from exc
+        except RecursionError as exc:
+            raise _fail("document", "nesting too deep") from exc
         except ValueError as exc:
             # The only other ValueError here is the interpreter's cap on integer
             # literal length (sys.get_int_max_str_digits).
-            raise EventEnvelopeError("document: number literal exceeds the decoder limit") from exc
+            raise _fail("document", "number literal exceeds the decoder limit") from exc
         return cls.from_dict(obj)
 
     @classmethod
     def from_dict(cls, obj: Mapping[str, Any]) -> EventEnvelope:
         if not isinstance(obj, dict):
-            raise EventEnvelopeError("document must be a JSON object")
+            raise _fail("document", "must be a JSON object")
         if set(obj) - _TOP_LEVEL_FIELDS:
-            raise EventEnvelopeError("document: unknown top-level member")
+            raise _fail("document", "unknown top-level member")
         missing = sorted(_REQUIRED_FIELDS - set(obj))
         if missing:
-            raise EventEnvelopeError(f"missing required envelope fields: {missing}")
+            raise _fail(missing[0], "missing required field")
         version = obj["schema_version"]
         if isinstance(version, bool) or not isinstance(version, int) or version != SCHEMA_VERSION:
-            raise EventEnvelopeError("schema_version: unsupported version")
+            raise _fail("schema_version", "unsupported version")
         payload = obj["payload"]
         if not isinstance(payload, dict):
-            raise EventEnvelopeError("payload must be a JSON object")
+            raise _fail("payload", "must be a JSON object")
 
         envelope = cls(
             event_id=_check_str(obj["event_id"], "event_id"),
@@ -414,10 +423,10 @@ class EventEnvelope:  # pylint: disable=too-many-instance-attributes
         )
         _check_pattern(obj["idempotency_key"], "idempotency_key", _IDEMPOTENCY_KEY_RE)
         if obj["idempotency_key"] != envelope.idempotency_key:
-            raise EventEnvelopeError("idempotency_key must equal event_id")
+            raise _fail("idempotency_key", "must equal event_id")
         _check_pattern(obj["content_sha256"], "content_sha256", _SHA256_RE)
         if obj["content_sha256"] != envelope.content_sha256:
-            raise EventEnvelopeError("content_sha256 does not match the canonical payload")
+            raise _fail("content_sha256", "does not match the canonical payload")
         return envelope
 
 
@@ -429,11 +438,11 @@ def _optional_str(obj: Mapping[str, Any], key: str) -> str | None:
 
 def _parse_producer(value: object) -> Producer:
     if not isinstance(value, dict):
-        raise EventEnvelopeError("producer must be a JSON object")
+        raise _fail("producer", "must be a JSON object")
     if set(value) - _PRODUCER_FIELDS:
-        raise EventEnvelopeError("producer: unknown member")
+        raise _fail("producer", "unknown member")
     if set(value) != _PRODUCER_FIELDS:
-        raise EventEnvelopeError("producer must have exactly service and version")
+        raise _fail("producer", "must have exactly service and version")
     return Producer(
         service=_check_str(value["service"], "producer.service"),
         version=_check_str(value["version"], "producer.version"),

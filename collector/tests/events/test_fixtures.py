@@ -304,7 +304,7 @@ def test_schema_invalid_fixtures_break_one_rule_and_name_the_field(name: str) ->
     ), f"schema does not report {schema_field!r}: {[e.message for e in errors]}"
     with pytest.raises(EventEnvelopeError) as info:
         EventEnvelope.from_json_bytes(data)
-    assert decoder_field in str(info.value)
+    assert str(info.value).startswith(decoder_field + ": "), str(info.value)
 
 
 @pytest.mark.parametrize("name", sorted(DECODER_EXPECTATIONS))
@@ -313,7 +313,7 @@ def test_decoder_only_fixtures_pass_the_schema_and_fail_the_decoder(name: str) -
     assert not _schema_errors(data), f"{name} should be schema-valid"
     with pytest.raises(EventEnvelopeError) as info:
         EventEnvelope.from_json_bytes(data)
-    assert DECODER_EXPECTATIONS[name] in str(info.value)
+    assert str(info.value).startswith(DECODER_EXPECTATIONS[name] + ": "), str(info.value)
 
 
 def test_schema_is_draft_2020_12_and_matches_the_version_constant() -> None:

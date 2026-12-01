@@ -133,7 +133,7 @@ def test_producer_fields_are_bounded() -> None:
 
 
 def test_payload_must_be_an_object() -> None:
-    with pytest.raises(EventEnvelopeError, match="payload must be a JSON object"):
+    with pytest.raises(EventEnvelopeError, match="payload: must be a JSON object"):
         _envelope(payload=[1, 2])  # type: ignore[arg-type]
 
 
@@ -190,7 +190,7 @@ def test_from_json_rejects_a_checksum_that_does_not_match_the_payload() -> None:
 
 def test_from_dict_rejects_an_idempotency_key_that_differs_from_event_id() -> None:
     obj = _raw(idempotency_key="some-other-key-0001")
-    with pytest.raises(EventEnvelopeError, match="idempotency_key must equal event_id"):
+    with pytest.raises(EventEnvelopeError, match="idempotency_key: must equal event_id"):
         EventEnvelope.from_dict(obj)
 
 
@@ -286,7 +286,7 @@ def test_error_messages_name_the_field_without_echoing_the_input(
     with pytest.raises(EventEnvelopeError) as info:
         EventEnvelope.from_json_bytes(data)
     message = str(info.value)
-    assert field_name in message
+    assert message.startswith(field_name + ": "), message
     for secret in (TOKEN, "7.123456789", "90071992547409920001"):
         assert secret not in message
 
@@ -307,14 +307,14 @@ def test_dict_errors_name_the_field_without_echoing_the_input(
     obj.update(overrides)
     with pytest.raises(EventEnvelopeError) as info:
         EventEnvelope.from_dict(obj)
-    assert field_name in str(info.value)
+    assert str(info.value).startswith(field_name + ": "), str(info.value)
     assert TOKEN not in str(info.value)
 
 
 def test_site_id_error_does_not_echo_the_rejected_value() -> None:
     with pytest.raises(EventEnvelopeError) as info:
         _envelope(site_id=TOKEN.upper())
-    assert "site_id" in str(info.value)
+    assert str(info.value).startswith("site_id: ")
     assert TOKEN.upper() not in str(info.value)
 
 
@@ -340,3 +340,27 @@ def test_escaped_backslash_before_u_is_not_a_surrogate_escape() -> None:
 def test_integer_literal_beyond_the_decoder_digit_limit_is_wrapped() -> None:
     with pytest.raises(EventEnvelopeError, match="document"):
         EventEnvelope.from_json_bytes(_doc(payload_text='{"x":' + "1" * 5000 + "}"))
+
+
+@pytest.mark.parametrize("key", ["short", "x" * 129])
+def test_idempotency_key_pattern_and_length_are_enforced(key: str) -> None:
+    # Checked before equality with event_id, so the pattern error is the one reported.
+    obj = _raw(idempotency_key=key)
+    with pytest.raises(EventEnvelopeError) as info:
+        EventEnvelope.from_dict(obj)
+    assert str(info.value) == "idempotency_key: does not match the contract"
+
+
+def test_deeply_nested_document_is_a_contract_error_not_a_recursion_error() -> None:
+    depth = 200_000
+    data = _doc(payload_text="[" * depth + "]" * depth)
+    with pytest.raises(EventEnvelopeError, match="nesting too deep"):
+        EventEnvelope.from_json_bytes(data)
+
+
+def test_nesting_too_deep_for_the_canonicalizer_is_a_payload_error() -> None:
+    # Parses as JSON, but canonical_json recurses past the interpreter limit.
+    depth = 900
+    data = _doc(payload_text='{"x":' + "[" * depth + "]" * depth + "}")
+    with pytest.raises(EventEnvelopeError, match="^payload: nesting too deep$"):
+        EventEnvelope.from_json_bytes(data)
