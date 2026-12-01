@@ -1,0 +1,29 @@
+{
+  "identifier": "site_id",
+  "description": "ADR 0009 site identifier.",
+  "valid": [
+    "a",
+    "0",
+    "site-a",
+    "dev-node-1",
+    "a1-b2",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "999999999999999999999999999999999999999999999999999999999999999"
+  ],
+  "invalid": [
+    "",
+    "-a",
+    "a-",
+    "A",
+    "Site-A",
+    "site_a",
+    "site.a",
+    "site a",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "site-a\n",
+    "é",
+    "a/b",
+    "{site}",
+    "*"
+  ]
+}

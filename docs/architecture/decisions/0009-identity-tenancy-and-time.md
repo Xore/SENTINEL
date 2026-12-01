@@ -22,3 +22,14 @@
 
 Every database key, API authorization query, metric validation path, and
 federation envelope applies the same identity rules.
+
+The identifier formats are defined once, in
+`contracts/identifiers-v1.schema.json`. That file is the source of truth for
+every identifier this ADR names (site, tenant, collector, target, event,
+correlation, anomaly, RCA, alert, model, maintenance window, and the other
+durable IDs). Its valid and invalid cases are in
+`docs/contracts/fixtures/identifiers/`. The envelope schema, the OpenAPI
+document and the metric catalog repeat the same patterns because their
+validators load them in isolation. `collector/tests/contracts/test_identifiers.py`
+fails if any copy drifts, and the Go tests in `backend/api` and `backend/ingest`
+check the same fixtures against the real minting and decoding code.

@@ -830,17 +830,19 @@
     "schemas": {
       "SiteId": {
         "type": "string",
-        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
         "description": "ADR 0009 site identifier: lower-case DNS label, 1 to 63 characters."
       },
       "CollectorId": {
         "type": "string",
-        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
         "description": "ADR 0009 collector identifier: lower-case DNS label, 1 to 63 characters. Unique together with site_id."
       },
       "Uuid": {
         "type": "string",
-        "format": "uuid"
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "description": "Lower-case canonical UUID, version 4 or 7 (ADR 0009). Source of truth: contracts/identifiers-v1.schema.json#/$defs/uuid."
       },
       "MetricName": {
         "type": "string",
