@@ -44,10 +44,18 @@ jobs:
       HTTP__TIMEOUT_S: "2"
       OTEL_METRIC_EXPORT_INTERVAL: "2000"
     steps:
-      - uses: actions/checkout@v7
+      # The fixture HTTP target carries a token in its query string; mask it
+      # so it never appears in job logs (#234).
+      - name: Mask fixture HTTP target token
+        shell: bash
+        run: echo "::add-mask::c2-03-storage-secret"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -64,7 +72,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for attempt in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if curl --fail --silent --show-error --insecure \
                 https://localhost:8443/readyz >/dev/null \
               && curl --fail --silent --show-error \
@@ -122,7 +130,7 @@ jobs:
           }
           trap stop_processes EXIT
 
-          for attempt in $(seq 1 90); do
+          for _ in $(seq 1 90); do
             if ! kill -0 "${collector_pid}" 2>/dev/null; then
               echo "collector exited before exporting required metrics"
               cat "${collector_log}"
@@ -259,7 +267,7 @@ jobs:
           range_start="$(date -u -d '5 minutes ago' '+%Y-%m-%dT%H:%M:%SZ')"
           range_end="$(date -u -d '30 seconds' '+%Y-%m-%dT%H:%M:%SZ')"
           metrics_ready=false
-          for attempt in $(seq 1 10); do
+          for _ in $(seq 1 10); do
             curl --fail --silent --show-error --get \
               -H "Authorization: Bearer ${authorized_token}" \
               --data-urlencode "metric=sentinel_collector_heartbeat_total" \
@@ -414,7 +422,7 @@ jobs:
           python -m collector >"${outage_log}" 2>&1 &
           collector_pid=$!
           spooled=false
-          for attempt in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if grep --fixed-strings --quiet 'export.spooled' "${outage_log}"; then
               spooled=true
               break
@@ -437,7 +445,7 @@ jobs:
 
           # 3. Recovery: the restarted collector replays the backlog.
           docker compose start ingest
-          for attempt in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if curl --fail --silent --insecure https://localhost:8443/readyz >/dev/null; then
               break
             fi
@@ -447,7 +455,7 @@ jobs:
           collector_pid=$!
 
           replayed=false
-          for attempt in $(seq 1 90); do
+          for _ in $(seq 1 90); do
             # Samples timestamped inside the outage can only come from replay:
             # the hub was not accepting anything then.
             curl --fail --silent --show-error --get \
@@ -589,7 +597,7 @@ jobs:
           python -m collector >"${renew_log}" 2>&1 &
           collector_pid=$!
           trap 'kill -TERM "${collector_pid}" 2>/dev/null || true; wait "${collector_pid}" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             curl --fail --silent --show-error --get \
               --data-urlencode \
               'match[]=sentinel_collector_heartbeat_total{collector_id="dev-node-1",site_id="site-a"}' \

@@ -15,6 +15,9 @@ on:
   schedule:
     - cron: '31 20 * * 0'
 
+permissions:
+  contents: read
+
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
@@ -24,7 +27,6 @@ jobs:
 
     permissions:
       security-events: write
-      packages: read
       actions: read
       contents: read
 
@@ -41,30 +43,46 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # For compiled languages, install the requested toolchain before CodeQL
       # initializes its tracing wrapper. Installing Go after init replaces the
       # wrapper and produces a "no source code seen during build" failure.
-      - name: Set up Go
+      # Both Go modules go into the same CodeQL database. Each setup-go runs
+      # before init so the tracer wraps the toolchain; the last one on PATH is
+      # the backend/api version, which matches backend/ingest (go 1.27.4).
+      - name: Set up Go (backend/ingest)
         if: matrix.language == 'go'
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: backend/ingest/go.mod
           cache: false
 
+      - name: Set up Go (backend/api)
+        if: matrix.language == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/api/go.mod
+          cache: false
+
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
-      - name: Build Go backend
+      - name: Build Go modules
         if: matrix.language == 'go'
-        working-directory: backend/ingest
-        run: go build ./...
+        shell: bash
+        run: |
+          set -euo pipefail
+          for module in backend/ingest backend/api; do
+            (cd "${module}" && go build ./...)
+          done
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:${{ matrix.language }}"
