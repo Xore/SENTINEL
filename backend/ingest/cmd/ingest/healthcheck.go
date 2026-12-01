@@ -2,6 +2,8 @@ package main
 
 import (
 	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,26 +13,45 @@ import (
 
 // probeReadiness backs the container healthcheck. The runtime image is
 // distroless (no shell, no wget), so the binary probes its own readiness
-// endpoint and exits 0 only for a 2xx response. Certificate verification is
-// skipped because the target is the listener of this same process on
-// loopback; this is a liveness probe, not a trust decision.
+// endpoint and exits 0 only for a 2xx response.
 func probeReadiness(url string) int {
+	if err := checkReadiness(url, os.Getenv("SENTINEL_INGEST_TLS_CERT_FILE")); err != nil {
+		fmt.Fprintf(os.Stderr, "readiness probe failed: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// checkReadiness verifies the served TLS certificate against the certificate
+// file this process is configured to serve, rather than skipping verification.
+// The probe therefore only succeeds when the listener on the URL is this
+// server presenting its configured identity.
+func checkReadiness(url, certFile string) error {
+	if certFile == "" {
+		return errors.New("SENTINEL_INGEST_TLS_CERT_FILE is not set")
+	}
+	certificatePEM, err := os.ReadFile(certFile)
+	if err != nil {
+		return errors.New("read configured TLS certificate")
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(certificatePEM) {
+		return errors.New("configured TLS certificate is not PEM encoded")
+	}
 	client := &http.Client{
 		Timeout: 3 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // loopback self-probe
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		},
 	}
 	response, err := client.Get(url)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "readiness probe failed: %v\n", err)
-		return 1
+		return err
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, response.Body)
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		fmt.Fprintf(os.Stderr, "readiness probe returned HTTP %d\n", response.StatusCode)
-		return 1
+		return fmt.Errorf("readiness returned HTTP %d", response.StatusCode)
 	}
-	return 0
+	return nil
 }
