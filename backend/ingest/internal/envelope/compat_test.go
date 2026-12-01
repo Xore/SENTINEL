@@ -141,8 +141,8 @@ func TestInvalidFixturesBreakOneSchemaRule(t *testing.T) {
 			if !errors.Is(err, ErrInvalid) {
 				t.Fatalf("Decode accepted an invalid fixture: %v", err)
 			}
-			if !strings.Contains(err.Error(), expect.DecoderField) {
-				t.Fatalf("decoder error does not name %q: %v", expect.DecoderField, err)
+			if !strings.HasPrefix(err.Error(), errPrefix+expect.DecoderField+": ") {
+				t.Fatalf("decoder error does not start with field %q: %v", expect.DecoderField, err)
 			}
 		})
 	}
@@ -168,8 +168,8 @@ func TestInvalidDecoderFixturesBreakOneDecoderRule(t *testing.T) {
 			if !errors.Is(err, ErrInvalid) {
 				t.Fatalf("Decode accepted a decoder-only fixture: %v", err)
 			}
-			if !strings.Contains(err.Error(), expect.DecoderField) {
-				t.Fatalf("decoder error does not name %q: %v", expect.DecoderField, err)
+			if !strings.HasPrefix(err.Error(), errPrefix+expect.DecoderField+": ") {
+				t.Fatalf("decoder error does not start with field %q: %v", expect.DecoderField, err)
 			}
 		})
 	}

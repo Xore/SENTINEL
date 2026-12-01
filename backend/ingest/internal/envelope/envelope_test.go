@@ -11,6 +11,9 @@ import (
 
 const testEventID = "5b7e2f1a-9c3d-4e8f-a1b2-c3d4e5f6a7b8"
 
+// errPrefix is what every Decode error starts with, before the field name.
+const errPrefix = "invalid event envelope: "
+
 // baseDoc returns a well-formed envelope object whose content_sha256 is computed
 // from canonical, the RFC 8785 form the caller asserts for payload.
 func baseDoc(t *testing.T, payload string, canonical string) map[string]any {
@@ -44,8 +47,8 @@ func mustReject(t *testing.T, data []byte, wantField string) {
 	if !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Decode accepted an invalid document (err=%v)", err)
 	}
-	if wantField != "" && !strings.Contains(err.Error(), wantField) {
-		t.Fatalf("error %q does not name %q", err, wantField)
+	if wantField != "" && !strings.HasPrefix(err.Error(), errPrefix+wantField+": ") {
+		t.Fatalf("error %q does not start with the field %q", err, wantField)
 	}
 }
 
@@ -128,9 +131,9 @@ func TestPayloadNumbersMustBeSafeIntegers(t *testing.T) {
 func TestDuplicateObjectKeysAreRejectedAtAnyDepth(t *testing.T) {
 	doc := baseDoc(t, `{"a":1}`, `{"a":1}`)
 	top := string(encode(t, doc))
-	mustReject(t, []byte(strings.Replace(top, `"site_id":"site-a"`, `"site_id":"site-a","site_id":"site-b"`, 1)), "duplicate")
+	mustReject(t, []byte(strings.Replace(top, `"site_id":"site-a"`, `"site_id":"site-a","site_id":"site-b"`, 1)), "document")
 	nested := string(encode(t, baseDoc(t, `{"a":{"x":1}}`, `{"a":{"x":1}}`)))
-	mustReject(t, []byte(strings.Replace(nested, `{"x":1}`, `{"x":1,"x":2}`, 1)), "duplicate")
+	mustReject(t, []byte(strings.Replace(nested, `{"x":1}`, `{"x":1,"x":2}`, 1)), "document")
 }
 
 func TestDocumentLevelDefects(t *testing.T) {
@@ -243,8 +246,8 @@ func TestErrorsNameTheFieldWithoutEchoingTheValue(t *testing.T) {
 				t.Fatal("document accepted")
 			}
 			msg := err.Error()
-			if !strings.Contains(msg, tc.field) {
-				t.Fatalf("error %q does not name %q", msg, tc.field)
+			if !strings.HasPrefix(msg, errPrefix+tc.field+": ") {
+				t.Fatalf("error %q does not start with the field %q", msg, tc.field)
 			}
 			for _, secret := range []string{token, "7.123456789", "90071992547409920001"} {
 				if strings.Contains(msg, secret) {
@@ -285,4 +288,20 @@ func TestIntegerLiteralBeyondDecoderLimitIsRejectedAsPayloadError(t *testing.T) 
 	digits := strings.Repeat("1", 5000)
 	data := []byte(strings.Replace(string(encode(t, baseDoc(t, `{}`, `{}`))), `"payload":{}`, `"payload":{"x":`+digits+`}`, 1))
 	mustReject(t, data, "payload")
+}
+
+func TestIdempotencyKeyPatternAndLengthAreEnforced(t *testing.T) {
+	// Checked before equality with event_id, so the pattern error is the one reported.
+	for _, key := range []string{"short", strings.Repeat("a", 129)} {
+		doc := baseDoc(t, `{}`, `{}`)
+		doc["idempotency_key"] = key
+		mustReject(t, encode(t, doc), "idempotency_key")
+	}
+}
+
+func TestDeeplyNestedDocumentIsRejectedWithoutPanic(t *testing.T) {
+	const depth = 200000
+	nested := `"payload":{"x":` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `}`
+	data := []byte(strings.Replace(string(encode(t, baseDoc(t, `{}`, `{}`))), `"payload":{}`, nested, 1))
+	mustReject(t, data, "")
 }

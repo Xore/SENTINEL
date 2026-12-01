@@ -219,6 +219,11 @@ func decodeProducer(raw json.RawMessage) (*Producer, error) {
 			return nil, invalid("producer", "unknown member")
 		}
 	}
+	for _, name := range []string{"service", "version"} {
+		if _, ok := members[name]; !ok {
+			return nil, invalid("producer", "must have exactly service and version")
+		}
+	}
 	service, err := boundedString(members, "service", "producer.service", 64)
 	if err != nil {
 		return nil, err
