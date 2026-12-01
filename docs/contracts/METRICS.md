@@ -1,5 +1,13 @@
 # Metrics Contract
 
+The machine-readable catalog [`contracts/metrics/catalog-v1.json`](../../contracts/metrics/catalog-v1.json)
+(schema: `catalog-v1.schema.json` beside it) is the **source of truth** for
+every canonical name, type, unit, label, bounded value set and cardinality
+below. This document explains the rules. The two must agree; the collector
+tests in `collector/tests/contracts/` fail when they do not, and the
+collector's registered instruments are checked against the catalog on every
+CI run.
+
 ## Naming
 
 - New project metrics start with `sentinel_`.
@@ -7,6 +15,9 @@
   `_seconds`, `_bytes`, `_total`, `_ratio`.
 - Counters end in `_total`; state and current values are gauges.
 - Do not encode units in labels.
+- Units in the tables are UCUM codes: `s` (seconds), `1` (dimensionless),
+  `By` (bytes), `By/s` (bytes per second). `dBm` is the one non-UCUM unit,
+  kept for Wi-Fi signal strength, which the catalog allows by name.
 
 `collector_heartbeat_total` is a temporary Phase 1 compatibility name. Emit
 `sentinel_collector_heartbeat_total` as canonical and retain the old name only
@@ -16,23 +27,29 @@ until consumers migrate.
 
 Every collector metric includes:
 
-| Attribute | Rule |
-|---|---|
-| `site_id` | ADR 0009 identifier, certificate-bound |
-| `collector_id` | ADR 0009 identifier, certificate-bound |
-| `service_name` | `sentinel-collector` |
-| `service_version` | released collector semantic version |
+These are OTLP resource attributes. Prometheus-side label names come from
+resource promotion, so the table gives both the OTLP key and the metric label.
 
-Ingest rejects missing or identity-conflicting attributes.
+| OTLP resource attribute | Metric label | Rule | Ingest enforces it |
+|---|---|---|---|
+| `site_id` | `site_id` | ADR 0009 identifier, certificate-bound | yes |
+| `collector_id` | `collector_id` | ADR 0009 identifier, certificate-bound | yes |
+| `service.name` | `service_name` | `sentinel-collector` (ingest also accepts the legacy `analyselaptop-collector`) | yes |
+| `service.version` | `service_version` | released collector semantic version | **no**: a missing version is accepted today (follow-up) |
+
+Ingest rejects a request whose `site_id`, `collector_id` or `service.name` is
+missing or conflicts with the client certificate. It does not yet reject a
+request without `service.version`.
 
 ## Label policy
 
-Allowed common labels are enumerated values or controlled identifiers:
-`target_id`, `interface`, `check`, `metric_group`, `state`, `protocol`,
-`record_type`, `site_id`, and `collector_id`, plus the family-specific
-enums `reason` and `component` and the bounded MTR `hop` index, each
-documented beside its family. `record_type` is restricted to
-the configured DNS allow-list; it is never arbitrary response data.
+Allowed point labels are enumerated values or controlled identifiers:
+`target_id`, `interface`, `check`, `outcome`, `state`, `record_type`,
+`reason`, `component` and the bounded MTR `hop` index. Each family lists its
+own labels in the tables below, and the catalog gives each label's value set or
+bound. `site_id` and `collector_id` are resource attributes, not point labels
+(see above). `record_type` is restricted to the configured DNS allow-list; it
+is never arbitrary response data.
 
 Forbidden labels include:
 
@@ -44,9 +61,11 @@ Forbidden labels include:
 - raw SSID when it can contain customer/user data;
 - unbounded IP/MAC/flow tuples outside explicitly capped flow metrics.
 
-Cardinality budgets must be stated beside each metric family. A default collector
-budget is 2,000 active series; exceeding it emits a dropped-series metric rather
-than creating more labels.
+Cardinality budgets must be stated beside each metric family. The per-family
+figures in the tables are the enforced bounds. A default collector budget of
+2,000 active series is the intended ceiling, but the dropped-series metric
+that was meant to report going over it is not implemented yet (follow-up), so
+it is not a current guarantee.
 
 ## Phase 1 canonical families
 
@@ -54,10 +73,22 @@ than creating more labels.
 |---|---|---|---|---:|
 | `sentinel_collector_heartbeat_total` | counter | `1` | none | 1/collector |
 | `sentinel_collector_check_runs_total` | counter | `1` | `check`, `outcome` | <= 64/collector |
-| `sentinel_collector_check_duration_seconds` | histogram | seconds | `check` | <= 32/collector |
+| `sentinel_collector_check_duration_seconds` | histogram | `s` | `check` | <= 32/collector |
 | `sentinel_collector_export_failures_total` | counter | `1` | `reason` enum | <= 8/collector |
-| `sentinel_collector_cycle_duration_seconds` | histogram | seconds | none | 1/collector |
-| `sentinel_collector_event_loop_lag_seconds` | gauge | seconds | none | 1/collector |
+| `sentinel_collector_cycle_duration_seconds` | histogram | `s` | none | 1/collector |
+| `sentinel_collector_event_loop_lag_seconds` (planned) | gauge | `s` | none | 1/collector |
+
+Label values:
+
+- `check` is the scheduler's check name: `heartbeat`, `host_cpu`, `host_disk`,
+  `host_load`, `host_memory`, `host_network`, `host_process`, `host_service`,
+  `net_dns`, `net_http`, `net_icmp`, `net_latency`, `net_mtr`, `net_tcp`,
+  `net_wifi`. The catalog holds this fixed set.
+- `outcome` is `ok`, `failed`, `timeout` or `exception`.
+- `sentinel_collector_event_loop_lag_seconds` is **planned**: the loop
+  watchdog currently only logs `event_loop.blocked`, so the gauge is not
+  emitted yet. The catalog marks it `planned`, and a test fails if the
+  collector starts emitting it without the status changing.
 
 ## Phase 2 core network families
 
@@ -68,13 +99,13 @@ before any backend histogram projection.
 
 | Metric | Type | Unit | Extra labels | Cardinality |
 |---|---|---|---|---:|
-| `sentinel_collector_icmp_rtt_seconds` | histogram | seconds | `target_id` | <= 32/collector |
+| `sentinel_collector_icmp_rtt_seconds` | histogram | `s` | `target_id` | <= 32/collector |
 | `sentinel_collector_icmp_loss_ratio` | gauge | `1` | `target_id` | <= 32/collector |
-| `sentinel_collector_tcp_connect_seconds` | histogram | seconds | `target_id` | <= 32/collector |
-| `sentinel_collector_http_response_seconds` | histogram | seconds | `target_id`, `state` (`ok`/`error`) | <= 64/collector |
-| `sentinel_collector_dns_resolve_seconds` | histogram | seconds | `target_id`, `record_type` | <= 256/collector |
-| `sentinel_collector_latency_rtt_seconds` | gauge | seconds | `target_id` | <= 32/collector |
-| `sentinel_collector_latency_jitter_seconds` | gauge | seconds | `target_id` | <= 32/collector |
+| `sentinel_collector_tcp_connect_seconds` | histogram | `s` | `target_id` | <= 32/collector |
+| `sentinel_collector_http_response_seconds` | histogram | `s` | `target_id`, `state` (`ok`/`error`) | <= 64/collector |
+| `sentinel_collector_dns_resolve_seconds` | histogram | `s` | `target_id`, `record_type` | <= 256/collector |
+| `sentinel_collector_latency_rtt_seconds` | gauge | `s` | `target_id` | <= 32/collector |
+| `sentinel_collector_latency_jitter_seconds` | gauge | `s` | `target_id` | <= 32/collector |
 | `sentinel_collector_latency_loss_ratio` | gauge | `1` | `target_id` | <= 32/collector |
 
 The target configuration contract is:
@@ -189,7 +220,7 @@ Native raw-ICMP hop tracing to each `mtr:` target (#38; Linux,
 
 | Metric | Type | Unit | Extra labels | Cardinality |
 |---|---|---|---|---:|
-| `sentinel_collector_mtr_hop_rtt_seconds` | gauge | seconds | `target_id`, `hop` | <= 8 x 32/collector |
+| `sentinel_collector_mtr_hop_rtt_seconds` | gauge | `s` | `target_id`, `hop` | <= 8 x 32/collector |
 | `sentinel_collector_mtr_hop_loss_ratio` | gauge | `1` | `target_id`, `hop` | <= 8 x 32/collector |
 | `sentinel_collector_mtr_destination_reached` | gauge | `1` | `target_id` | <= 8/collector |
 | `sentinel_collector_mtr_hop_count` | gauge | `1` | `target_id` | <= 8/collector |
@@ -237,7 +268,7 @@ repeated identical points as duplicates.
 |---|---|---|---|---:|
 | `sentinel_collector_spool_records` | gauge | `1` | none | 1/collector |
 | `sentinel_collector_spool_bytes` | gauge | `By` | none | 1/collector |
-| `sentinel_collector_spool_oldest_age_seconds` | gauge | seconds | none | 1/collector |
+| `sentinel_collector_spool_oldest_age_seconds` | gauge | `s` | none | 1/collector |
 | `sentinel_collector_spool_quarantined_records` | gauge | `1` | none | 1/collector |
 | `sentinel_collector_spool_enqueued_total` | counter | `1` | none | 1/collector |
 | `sentinel_collector_spool_replayed_total` | counter | `1` | none | 1/collector |
@@ -301,7 +332,7 @@ reports a falling score instead of going silent.
 |---|---|---|---|---:|
 | `sentinel_collector_health_score` | gauge | `1` | none | 1/collector |
 | `sentinel_collector_health_component_score` | gauge | `1` | `component` enum | <= 4/collector |
-| `sentinel_collector_certificate_expiry_seconds` | gauge | seconds | none | 1/collector |
+| `sentinel_collector_certificate_expiry_seconds` | gauge | `s` | none | 1/collector |
 
 `component` is a fixed enum. Each component maps one signal onto 0-1
 (1 = healthy):
@@ -329,13 +360,23 @@ renewed collector restarts itself to load the new credentials.
 
 ## Site API query catalogue
 
-The bounded range-query API accepts the exact canonical names above. For every
-histogram family it additionally accepts the Prometheus projections ending in
-`_bucket`, `_count`, and `_sum`. Arbitrary MetricsQL expressions, compatibility
-aliases, and metrics outside this catalogue are not accepted.
+The bounded range-query API accepts the exact canonical names above, including
+the planned event-loop family, so the API catalogue matches the metric catalogue.
+For every histogram family it additionally accepts the Prometheus projections
+ending in `_bucket`, `_count`, and `_sum`. Arbitrary MetricsQL expressions,
+compatibility aliases (including `collector_heartbeat_total`), and metrics
+outside this catalogue are not accepted. `backend/api/internal/metricquery`
+is tested against the catalog.
 
 ## Contract enforcement
 
-- Collector tests verify names/types/units.
-- Ingest validates required identity and rejects forbidden/unbounded attributes.
+- Collector tests (`collector/tests/contracts/`) validate the catalog against
+  its schema and naming rules, register the collector's real instruments and
+  check their names, types and units against it, check the labels, bounded
+  values and per-family limits of the points it records, and check this
+  document's tables row by row against it.
+- Ingest's identity-label check is tested against the catalog's resource
+  attributes (`backend/ingest`). Ingest does **not** yet reject forbidden or
+  unbounded attributes, and does not require `service.version`; both are
+  follow-ups, not current guarantees.
 - A compatibility test queries VictoriaMetrics after an OTLP fixture export.

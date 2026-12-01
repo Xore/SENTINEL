@@ -1,0 +1,822 @@
+{
+  "catalog_version": "1",
+  "source_document": "docs/contracts/METRICS.md",
+  "units": {
+    "1": "Dimensionless: a count, a state (0 or 1), or a ratio (use a _ratio suffix for ratios)",
+    "s": "Seconds (UCUM). Durations and ages",
+    "By": "Bytes (UCUM)",
+    "By/s": "Bytes per second (UCUM). Link and interface rates",
+    "dBm": "Decibel-milliwatts. Wi-Fi signal strength, a logarithmic power reading with no base-unit conversion"
+  },
+  "resource_attributes": [
+    {
+      "otlp_key": "site_id",
+      "metric_label": "site_id",
+      "required": true,
+      "ingest_enforced": true,
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "description": "ADR 0009 site identifier. Certificate-bound: ingest rejects a mismatch with the client certificate."
+    },
+    {
+      "otlp_key": "collector_id",
+      "metric_label": "collector_id",
+      "required": true,
+      "ingest_enforced": true,
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "description": "ADR 0009 collector identifier. Certificate-bound: ingest rejects a mismatch with the client certificate."
+    },
+    {
+      "otlp_key": "service.name",
+      "metric_label": "service_name",
+      "required": true,
+      "ingest_enforced": true,
+      "values": ["sentinel-collector"],
+      "legacy_values": ["analyselaptop-collector"],
+      "description": "OTel semantic-convention resource attribute. Prometheus-side label service_name after resource promotion. Ingest also accepts the legacy value."
+    },
+    {
+      "otlp_key": "service.version",
+      "metric_label": "service_version",
+      "required": true,
+      "ingest_enforced": false,
+      "description": "Released collector semantic version. Set by every collector; ingest does not yet reject a request without it (see the follow-up in the PR description)."
+    }
+  ],
+  "label_definitions": {
+    "site_id": {
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "description": "Resource attribute; never a point label in practice. Listed so that identity-label rules have one definition."
+    },
+    "collector_id": {
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "description": "Resource attribute; never a point label in practice."
+    },
+    "target_id": {
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "max_values": 32,
+      "description": "Operator-assigned DNS-label identifier for a configured target. Never derived from the host, address, URL or path. Each family narrows the bound in label_constraints."
+    },
+    "interface": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,14}$",
+      "max_values": 8,
+      "description": "Network interface name, at most 15 characters (IFNAMSIZ - 1). Each family narrows the bound."
+    },
+    "check": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "values": [
+        "heartbeat",
+        "host_cpu",
+        "host_disk",
+        "host_load",
+        "host_memory",
+        "host_network",
+        "host_process",
+        "host_service",
+        "net_dns",
+        "net_http",
+        "net_icmp",
+        "net_latency",
+        "net_mtr",
+        "net_tcp",
+        "net_wifi"
+      ],
+      "description": "The scheduler's check name (BaseCheck.name). Fixed set; the test compares it with the checks the collector builds."
+    },
+    "outcome": {
+      "values": ["ok", "failed", "timeout", "exception"],
+      "description": "Result of one scheduler check run."
+    },
+    "state": {
+      "values": ["ok", "error"],
+      "description": "Outcome of one HTTP probe. Status codes stay in structured logs and results, never in labels."
+    },
+    "record_type": {
+      "values": ["A", "AAAA", "CNAME", "MX", "NS", "PTR", "SRV", "TXT"],
+      "description": "DNS record type from the configured allow-list. Never arbitrary response data."
+    },
+    "hop": {
+      "pattern": "^(?:[1-9]|[12][0-9]|3[0-2])$",
+      "max_values": 32,
+      "description": "MTR TTL index as a decimal string, 1 to 32 (mtr.max_hops is capped at 32). A hop address is never a label."
+    },
+    "component": {
+      "values": ["heartbeat", "cycle", "export", "certificate"],
+      "description": "Health score component. A fixed enum, one value per signal."
+    },
+    "reason": {
+      "pattern": "^[a-z][a-z_]*$",
+      "description": "Failure or drop cause. Always a fixed enum per family (listed in label_constraints), never error text."
+    }
+  },
+  "forbidden_labels": [
+    "ssid",
+    "bssid",
+    "mac",
+    "ip",
+    "host",
+    "hostname",
+    "address",
+    "url",
+    "path",
+    "query",
+    "payload",
+    "error",
+    "error_text",
+    "exception",
+    "request_id",
+    "event_id",
+    "user",
+    "user_id",
+    "flow",
+    "status_code"
+  ],
+  "metrics": [
+    {
+      "name": "sentinel_collector_heartbeat_total",
+      "type": "counter",
+      "unit": "1",
+      "description": "Collector scheduler heartbeat",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 1",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_check_runs_total",
+      "type": "counter",
+      "unit": "1",
+      "description": "Check runs by outcome",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 1",
+      "required_labels": ["check", "outcome"],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 64}
+    },
+    {
+      "name": "sentinel_collector_check_duration_seconds",
+      "type": "histogram",
+      "unit": "s",
+      "description": "Per-check run duration",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 1",
+      "required_labels": ["check"],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 32}
+    },
+    {
+      "name": "sentinel_collector_export_failures_total",
+      "type": "counter",
+      "unit": "1",
+      "description": "Live OTLP export failures by outcome",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 1",
+      "required_labels": ["reason"],
+      "optional_labels": [],
+      "label_constraints": {
+        "reason": {"values": ["spooled", "dropped"]}
+      },
+      "cardinality": {"max_series_per_collector": 8}
+    },
+    {
+      "name": "sentinel_collector_cycle_duration_seconds",
+      "type": "histogram",
+      "unit": "s",
+      "description": "Scheduler cycle duration",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 1",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_event_loop_lag_seconds",
+      "type": "gauge",
+      "unit": "s",
+      "description": "Event-loop lag measured by the loop watchdog. Planned: the watchdog currently only logs event_loop.blocked.",
+      "owner": "collector",
+      "status": "planned",
+      "phase": "Phase 1",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_icmp_rtt_seconds",
+      "type": "histogram",
+      "unit": "s",
+      "description": "ICMP echo round-trip time",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 2",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 32}
+      },
+      "cardinality": {"max_series_per_collector": 32}
+    },
+    {
+      "name": "sentinel_collector_icmp_loss_ratio",
+      "type": "gauge",
+      "unit": "1",
+      "description": "ICMP echo loss ratio (0.0-1.0) for the most recent probe",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 2",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 32}
+      },
+      "cardinality": {"max_series_per_collector": 32}
+    },
+    {
+      "name": "sentinel_collector_tcp_connect_seconds",
+      "type": "histogram",
+      "unit": "s",
+      "description": "TCP connect time",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 2",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 32}
+      },
+      "cardinality": {"max_series_per_collector": 32}
+    },
+    {
+      "name": "sentinel_collector_http_response_seconds",
+      "type": "histogram",
+      "unit": "s",
+      "description": "HTTP response time",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 2",
+      "required_labels": ["target_id", "state"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 32}
+      },
+      "cardinality": {"max_series_per_collector": 64}
+    },
+    {
+      "name": "sentinel_collector_dns_resolve_seconds",
+      "type": "histogram",
+      "unit": "s",
+      "description": "DNS resolution time",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 2",
+      "required_labels": ["target_id", "record_type"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 32}
+      },
+      "cardinality": {"max_series_per_collector": 256}
+    },
+    {
+      "name": "sentinel_collector_latency_rtt_seconds",
+      "type": "gauge",
+      "unit": "s",
+      "description": "Latency probe round-trip time",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 2",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 32}
+      },
+      "cardinality": {"max_series_per_collector": 32}
+    },
+    {
+      "name": "sentinel_collector_latency_jitter_seconds",
+      "type": "gauge",
+      "unit": "s",
+      "description": "Latency probe jitter",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 2",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 32}
+      },
+      "cardinality": {"max_series_per_collector": 32}
+    },
+    {
+      "name": "sentinel_collector_latency_loss_ratio",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Latency probe loss ratio",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 2",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 32}
+      },
+      "cardinality": {"max_series_per_collector": 32}
+    },
+    {
+      "name": "sentinel_collector_host_cpu_utilization_ratio",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Host CPU utilisation, 0.0-1.0",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 3",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_host_memory_used_ratio",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Host memory in use, 0.0-1.0",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 3",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_host_load1",
+      "type": "gauge",
+      "unit": "1",
+      "description": "One-minute load average",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 3",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_host_load5",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Five-minute load average",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 3",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_host_load15",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Fifteen-minute load average",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 3",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_host_disk_used_ratio",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Disk usage per operator-assigned mount target",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 3",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 16}
+      },
+      "cardinality": {"max_series_per_collector": 16}
+    },
+    {
+      "name": "sentinel_collector_host_network_receive_bytes_per_second",
+      "type": "gauge",
+      "unit": "By/s",
+      "description": "Receive rate on a configured interface",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 3",
+      "required_labels": ["interface"],
+      "optional_labels": [],
+      "label_constraints": {
+        "interface": {"max_values": 8}
+      },
+      "cardinality": {"max_series_per_collector": 8}
+    },
+    {
+      "name": "sentinel_collector_host_network_transmit_bytes_per_second",
+      "type": "gauge",
+      "unit": "By/s",
+      "description": "Transmit rate on a configured interface",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 3",
+      "required_labels": ["interface"],
+      "optional_labels": [],
+      "label_constraints": {
+        "interface": {"max_values": 8}
+      },
+      "cardinality": {"max_series_per_collector": 8}
+    },
+    {
+      "name": "sentinel_collector_host_process_running",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Whether a configured process is running",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 3",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 32}
+      },
+      "cardinality": {"max_series_per_collector": 32}
+    },
+    {
+      "name": "sentinel_collector_host_service_active",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Whether a configured systemd unit is active",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 3",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 32}
+      },
+      "cardinality": {"max_series_per_collector": 32}
+    },
+    {
+      "name": "sentinel_collector_wifi_connected",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Wi-Fi association state of the configured interface",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C4",
+      "required_labels": ["interface"],
+      "optional_labels": [],
+      "label_constraints": {
+        "interface": {"max_values": 1}
+      },
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_wifi_signal_dbm",
+      "type": "gauge",
+      "unit": "dBm",
+      "description": "Wi-Fi signal strength when measured",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C4",
+      "required_labels": ["interface"],
+      "optional_labels": [],
+      "label_constraints": {
+        "interface": {"max_values": 1}
+      },
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_wifi_signal_quality_ratio",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Wi-Fi signal quality, 0.0-1.0 (Windows 0-100 % reading)",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C4",
+      "required_labels": ["interface"],
+      "optional_labels": [],
+      "label_constraints": {
+        "interface": {"max_values": 1}
+      },
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_wifi_receive_bitrate_bytes_per_second",
+      "type": "gauge",
+      "unit": "By/s",
+      "description": "Wi-Fi receive PHY rate",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C4",
+      "required_labels": ["interface"],
+      "optional_labels": [],
+      "label_constraints": {
+        "interface": {"max_values": 1}
+      },
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_wifi_transmit_bitrate_bytes_per_second",
+      "type": "gauge",
+      "unit": "By/s",
+      "description": "Wi-Fi transmit PHY rate",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C4",
+      "required_labels": ["interface"],
+      "optional_labels": [],
+      "label_constraints": {
+        "interface": {"max_values": 1}
+      },
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_wifi_ap_changes_total",
+      "type": "counter",
+      "unit": "1",
+      "description": "Access-point (BSSID) changes on association",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C4",
+      "required_labels": ["interface"],
+      "optional_labels": [],
+      "label_constraints": {
+        "interface": {"max_values": 1}
+      },
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_mtr_hop_rtt_seconds",
+      "type": "gauge",
+      "unit": "s",
+      "description": "Mean RTT of answered probes at one TTL",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C6",
+      "required_labels": ["target_id", "hop"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 8}
+      },
+      "cardinality": {"max_series_per_collector": 256}
+    },
+    {
+      "name": "sentinel_collector_mtr_hop_loss_ratio",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Share of unanswered probes at one TTL",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C6",
+      "required_labels": ["target_id", "hop"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 8}
+      },
+      "cardinality": {"max_series_per_collector": 256}
+    },
+    {
+      "name": "sentinel_collector_mtr_destination_reached",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Whether the latest trace reached the destination",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C6",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 8}
+      },
+      "cardinality": {"max_series_per_collector": 8}
+    },
+    {
+      "name": "sentinel_collector_mtr_hop_count",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Hop count of the latest trace that reached the destination",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C6",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 8}
+      },
+      "cardinality": {"max_series_per_collector": 8}
+    },
+    {
+      "name": "sentinel_collector_mtr_path_changes_total",
+      "type": "counter",
+      "unit": "1",
+      "description": "Route changes observed on an MTR target",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase C6",
+      "required_labels": ["target_id"],
+      "optional_labels": [],
+      "label_constraints": {
+        "target_id": {"max_values": 8}
+      },
+      "cardinality": {"max_series_per_collector": 8}
+    },
+    {
+      "name": "sentinel_collector_spool_records",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Exports waiting in the durable spool",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 4",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_spool_bytes",
+      "type": "gauge",
+      "unit": "By",
+      "description": "Bytes used by the durable spool",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 4",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_spool_oldest_age_seconds",
+      "type": "gauge",
+      "unit": "s",
+      "description": "Age of the oldest spooled export",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 4",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_spool_quarantined_records",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Spooled exports quarantined and kept for inspection",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 4",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_spool_enqueued_total",
+      "type": "counter",
+      "unit": "1",
+      "description": "Exports written to the spool",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 4",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_spool_replayed_total",
+      "type": "counter",
+      "unit": "1",
+      "description": "Spooled exports delivered",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 4",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_spool_replay_failures_total",
+      "type": "counter",
+      "unit": "1",
+      "description": "Failed replay attempts by reason",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 4",
+      "required_labels": ["reason"],
+      "optional_labels": [],
+      "label_constraints": {
+        "reason": {"values": ["unavailable", "rejected", "error"]}
+      },
+      "cardinality": {"max_series_per_collector": 3}
+    },
+    {
+      "name": "sentinel_collector_spool_dropped_total",
+      "type": "counter",
+      "unit": "1",
+      "description": "Exports lost, by reason",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 4",
+      "required_labels": ["reason"],
+      "optional_labels": [],
+      "label_constraints": {
+        "reason": {"values": ["expired", "evicted", "quarantined", "oversize", "store_error"]}
+      },
+      "cardinality": {"max_series_per_collector": 5}
+    },
+    {
+      "name": "sentinel_collector_hot_buffer_records",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Samples held in the recent-sample hot buffer",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 4",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_hot_buffer_bytes",
+      "type": "gauge",
+      "unit": "By",
+      "description": "Bytes used by the recent-sample hot buffer",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 4",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_health_score",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Self-assessed collector health, the minimum of the components present",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 5",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    },
+    {
+      "name": "sentinel_collector_health_component_score",
+      "type": "gauge",
+      "unit": "1",
+      "description": "Health score component, 0 (failing) to 1 (healthy)",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 5",
+      "required_labels": ["component"],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 4}
+    },
+    {
+      "name": "sentinel_collector_certificate_expiry_seconds",
+      "type": "gauge",
+      "unit": "s",
+      "description": "Seconds until the mTLS leaf certificate expires; negative once expired",
+      "owner": "collector",
+      "status": "emitted",
+      "phase": "Phase 5",
+      "required_labels": [],
+      "optional_labels": [],
+      "label_constraints": {},
+      "cardinality": {"max_series_per_collector": 1}
+    }
+  ],
+  "legacy_aliases": [
+    {
+      "name": "collector_heartbeat_total",
+      "type": "counter",
+      "unit": "1",
+      "canonical": "sentinel_collector_heartbeat_total",
+      "removal": "Remove once every consumer reads sentinel_collector_heartbeat_total (ADR 0002, Phase 1 migration)."
+    }
+  ]
+}
