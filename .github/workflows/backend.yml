@@ -252,3 +252,44 @@ jobs:
       - name: Test fleet operations authorization and projections
         working-directory: backend/api
         run: go test -race -tags=integration -count=1 ./internal/fleetops
+
+  schema-drift:
+    name: Schema snapshot drift (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: sentinel_schema
+          POSTGRES_USER: sentinel_ci
+          POSTGRES_PASSWORD: sentinel_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sentinel_ci -d sentinel_schema"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SENTINEL_SCHEMA_DATABASE_URL: postgres://sentinel_ci:sentinel_ci@localhost:5432/sentinel_schema?sslmode=disable
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/ingest/go.mod
+          cache: false
+
+      - name: Pin pg_dump to the PostgreSQL 16 image
+        run: |
+          # The runner image does not ship a matching client package, so run
+          # pg_dump from the same postgres:16-alpine image as the service.
+          wrapper="$RUNNER_TEMP/pg_dump"
+          printf '%s\n' '#!/bin/sh' 'exec docker run --rm -i --network host postgres:16-alpine pg_dump "$@"' > "$wrapper"
+          chmod +x "$wrapper"
+          echo "PG_DUMP=$wrapper" >> "$GITHUB_ENV"
+
+      - name: Compare migrated head with committed schema snapshot
+        run: backend/ingest/scripts/schema-snapshot.sh check

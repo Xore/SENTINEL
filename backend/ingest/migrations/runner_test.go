@@ -35,6 +35,10 @@ func TestLoadMigrationsRejectsInvalidAndDuplicateNames(t *testing.T) {
 			"000001_first.sql":  {Data: []byte("SELECT 1;")},
 			"000001_second.sql": {Data: []byte("SELECT 2;")},
 		},
+		"down migration": {
+			"000001_first.sql":       {Data: []byte("SELECT 1;")},
+			"000002_second.down.sql": {Data: []byte("DROP TABLE x;")},
+		},
 	}
 	for name, source := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -42,6 +46,17 @@ func TestLoadMigrationsRejectsInvalidAndDuplicateNames(t *testing.T) {
 				t.Fatal("loadMigrations() error = nil, want error")
 			}
 		})
+	}
+}
+
+func TestLoadMigrationsRejectsSourceGap(t *testing.T) {
+	source := fstest.MapFS{
+		"000001_first.sql": {Data: []byte("SELECT 1;")},
+		"000003_third.sql": {Data: []byte("SELECT 3;")},
+	}
+	_, err := loadMigrations(source)
+	if !errors.Is(err, ErrMigrationGap) {
+		t.Fatalf("loadMigrations() error = %v, want ErrMigrationGap", err)
 	}
 }
 
