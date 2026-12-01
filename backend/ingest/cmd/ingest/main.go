@@ -25,6 +25,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "healthcheck" {
+		os.Exit(probeReadiness(os.Args[2]))
+	}
 	if err := run(); err != nil {
 		slog.Error("ingest stopped", "error", err)
 		os.Exit(1)

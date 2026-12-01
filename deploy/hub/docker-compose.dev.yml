@@ -92,7 +92,7 @@ services:
         condition: service_started
     healthcheck:
       test:
-        ["CMD", "wget", "--no-check-certificate", "-q", "-O", "-", "https://localhost:8443/readyz"]
+        ["CMD", "/usr/local/bin/ingest", "healthcheck", "https://localhost:8443/readyz"]
       interval: 2s
       timeout: 2s
       retries: 30
@@ -115,7 +115,7 @@ services:
       victoriametrics:
         condition: service_started
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/readyz"]
+      test: ["CMD", "/usr/local/bin/sentinel-api", "healthcheck", "http://localhost:8080/readyz"]
       interval: 2s
       timeout: 2s
       retries: 30
