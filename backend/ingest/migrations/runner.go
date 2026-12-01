@@ -32,7 +32,8 @@ var (
 	// ErrMigrationChanged means an applied migration no longer matches its
 	// immutable source file.
 	ErrMigrationChanged = errors.New("applied migration has changed")
-	// ErrMigrationGap means the applied migrations are not a contiguous prefix.
+	// ErrMigrationGap means the migration sources or the applied ledger are not
+	// a contiguous sequence starting at version 1.
 	ErrMigrationGap = errors.New("database migration history contains a gap")
 )
 
@@ -60,11 +61,17 @@ func NewRunner(pool *pgxpool.Pool) *Runner {
 
 // Run validates immutable migration history and applies pending migrations.
 func (r *Runner) Run(ctx context.Context) error {
+	return r.runFrom(ctx, embeddedFiles)
+}
+
+// runFrom is Run over an arbitrary migration source. Tests use it to simulate
+// an older release (a version-filtered source) or an edited source file.
+func (r *Runner) runFrom(ctx context.Context, source fs.FS) error {
 	if r.pool == nil {
 		return errors.New("migration pool is nil")
 	}
 
-	migrations, err := loadMigrations(embeddedFiles)
+	migrations, err := loadMigrations(source)
 	if err != nil {
 		return err
 	}
@@ -144,6 +151,15 @@ func loadMigrations(source fs.FS) ([]migration, error) {
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].version < result[j].version
 	})
+	// Versions must form a contiguous sequence starting at 1. A missing source
+	// file would otherwise be silently skipped on an empty database, leaving a
+	// schema that no release ever produced.
+	for i, item := range result {
+		if item.version != int64(i+1) {
+			return nil, fmt.Errorf("%w: expected version %06d, found %06d (%s)",
+				ErrMigrationGap, i+1, item.version, item.filename)
+		}
+	}
 	return result, nil
 }
 
