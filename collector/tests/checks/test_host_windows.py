@@ -4,8 +4,8 @@ Three layers:
 
 * the readers in `collector.checks.host_windows`, against a fake `psutil`
   (runs everywhere);
-* each host check with `sys.platform` forced to `win32`, proving it emits the
-  same metric families and labels as on Linux;
+* each host check with `sys.platform` forced to `win32`, proving it exports
+  the same metric families and labels as on Linux;
 * real `psutil` on a real Windows host (runs on the Windows CI job).
 """
 from __future__ import annotations
@@ -163,31 +163,14 @@ def test_undeterminable_service_state_raises(psutil, services):
 # ------------------------------------------------------------------ the checks on win32
 
 
-class _Gauge:
-    def __init__(self):
-        self.samples = []
-
-    def set(self, amount, attributes=None):
-        self.samples.append((amount, dict(attributes or {})))
-
-
-class _Meter:
-    def __init__(self):
-        self.gauges = {}
-
-    def create_gauge(self, name, description=None, unit=None):  # pylint: disable=unused-argument
-        return self.gauges.setdefault(name, _Gauge())
-
-
 @pytest.fixture(name="on_windows")
 def _on_windows(monkeypatch):
     for module in ("host_cpu", "host_memory", "host_network", "host_process", "host_service"):
         monkeypatch.setattr(f"collector.checks.{module}.sys.platform", "win32")
 
 
-async def test_cpu_check_on_windows(settings, psutil, on_windows):  # pylint: disable=unused-argument
-    meter = _Meter()
-    check = HostCpuCheck(settings, meter)
+async def test_cpu_check_on_windows(settings, psutil, on_windows, exported):  # pylint: disable=unused-argument
+    check = HostCpuCheck(settings, exported.meter)
     psutil(cpu=(10.0, 0.0, 90.0, 0.0, 0.0))
     assert (await check.run()).ok
     psutil(cpu=(40.0, 0.0, 160.0, 0.0, 0.0))
@@ -195,111 +178,106 @@ async def test_cpu_check_on_windows(settings, psutil, on_windows):  # pylint: di
 
     assert result.ok
     assert result.metrics["cpu_utilization_ratio"] == pytest.approx(0.3)
-    assert meter.gauges["sentinel_collector_host_cpu_utilization_ratio"].samples == [
+    assert exported.points("sentinel_collector_host_cpu_utilization_ratio") == [
         (pytest.approx(0.3), {})
     ]
 
 
-async def test_memory_check_on_windows(settings, psutil, on_windows):  # pylint: disable=unused-argument
-    meter = _Meter()
+async def test_memory_check_on_windows(settings, psutil, on_windows, exported):  # pylint: disable=unused-argument
     psutil(memory=(8_000, 2_000))
-    result = await HostMemoryCheck(settings, meter).run()
+    result = await HostMemoryCheck(settings, exported.meter).run()
     assert result.metrics["memory_used_ratio"] == pytest.approx(0.75)
-    assert meter.gauges["sentinel_collector_host_memory_used_ratio"].samples == [(0.75, {})]
+    assert exported.points("sentinel_collector_host_memory_used_ratio") == [(0.75, {})]
 
 
-async def test_memory_check_rejects_impossible_reading(settings, psutil, on_windows):  # pylint: disable=unused-argument
+async def test_memory_check_rejects_impossible_reading(settings, psutil, on_windows, exported):  # pylint: disable=unused-argument
     psutil(memory=(1_000, 2_000))
-    result = await HostMemoryCheck(settings, _Meter()).run()
+    result = await HostMemoryCheck(settings, exported.meter).run()
     assert not result.ok
+    assert not exported.points("sentinel_collector_host_memory_used_ratio")
 
 
-async def test_network_check_on_windows(settings, psutil, on_windows, monkeypatch):  # pylint: disable=unused-argument
-    meter = _Meter()
-    clock = iter([100.0, 102.0])
-    monkeypatch.setattr(
-        "collector.checks.host_network.time", types.SimpleNamespace(monotonic=lambda: next(clock))
-    )
-    check = HostNetworkCheck(settings, meter, interface="Ethernet")
+async def test_network_check_on_windows(settings, psutil, on_windows, exported, clock):  # pylint: disable=unused-argument
+    check = HostNetworkCheck(settings, exported.meter, interface="Ethernet", monotonic=clock)
     psutil(nics={"Ethernet": (1_000, 4_000)})
     await check.run()
     psutil(nics={"Ethernet": (3_000, 10_000)})
+    clock.now += 2.0
     result = await check.run()
 
     assert result.labels == {"interface": "Ethernet"}
-    assert meter.gauges["sentinel_collector_host_network_receive_bytes_per_second"].samples == [
+    points = exported.collect()
+    assert points["sentinel_collector_host_network_receive_bytes_per_second"] == [
         (1_000.0, {"interface": "Ethernet"})
     ]
-    assert meter.gauges["sentinel_collector_host_network_transmit_bytes_per_second"].samples == [
+    assert points["sentinel_collector_host_network_transmit_bytes_per_second"] == [
         (3_000.0, {"interface": "Ethernet"})
     ]
 
 
-async def test_missing_adapter_is_a_failed_run(settings, psutil, on_windows):  # pylint: disable=unused-argument
+async def test_missing_adapter_is_a_failed_run(settings, psutil, on_windows, exported):  # pylint: disable=unused-argument
     psutil(nics={})
-    result = await HostNetworkCheck(settings, _Meter(), interface="Ethernet").run()
+    result = await HostNetworkCheck(settings, exported.meter, interface="Ethernet").run()
     assert not result.ok and result.error == "Ethernet: KeyError"
+    assert not exported.collect()
 
 
 @pytest.mark.parametrize(
     ("procs", "value", "ok"),
     [(("sentinel.exe",), 1.0, True), (("svchost.exe",), 0.0, False)],
 )
-async def test_process_check_on_windows(settings, psutil, on_windows, procs, value, ok):  # pylint: disable=unused-argument
-    meter = _Meter()
+async def test_process_check_on_windows(settings, psutil, on_windows, exported, procs, value, ok):  # pylint: disable=unused-argument,too-many-arguments
     psutil(procs=procs)
     result = await HostProcessCheck(
-        settings, meter, target_id="agent", process_name="sentinel"
+        settings, exported.meter, target_id="agent", process_name="sentinel"
     ).run()
     assert result.ok is ok
-    assert meter.gauges["sentinel_collector_host_process_running"].samples == [
+    assert exported.points("sentinel_collector_host_process_running") == [
         (value, {"target_id": "agent"})
     ]
 
 
-async def test_unproven_absence_emits_nothing(settings, psutil, on_windows):  # pylint: disable=unused-argument
-    meter = _Meter()
+async def test_unproven_absence_ends_the_series(settings, psutil, on_windows, exported):  # pylint: disable=unused-argument
+    check = HostProcessCheck(settings, exported.meter, target_id="agent", process_name="sentinel")
+    psutil(procs=("sentinel.exe",))
+    assert (await check.run()).ok
     psutil(procs=(None, "svchost.exe"))
-    result = await HostProcessCheck(
-        settings, meter, target_id="agent", process_name="sentinel"
-    ).run()
+    result = await check.run()
     assert not result.ok
-    assert meter.gauges["sentinel_collector_host_process_running"].samples == []
+    assert not exported.points("sentinel_collector_host_process_running")
 
 
 @pytest.mark.parametrize(
     ("state", "value", "ok"),
     [("running", 1.0, True), ("stopped", 0.0, False), ("paused", 0.0, False)],
 )
-async def test_service_check_on_windows(settings, psutil, on_windows, state, value, ok):  # pylint: disable=unused-argument
-    meter = _Meter()
+async def test_service_check_on_windows(settings, psutil, on_windows, exported, state, value, ok):  # pylint: disable=unused-argument,too-many-arguments
     psutil(services={"Spooler": state})
     result = await HostServiceCheck(
-        settings, meter, target_id="spooler", service_name="Spooler"
+        settings, exported.meter, target_id="spooler", service_name="Spooler"
     ).run()
     assert result.ok is ok
-    assert meter.gauges["sentinel_collector_host_service_active"].samples == [
+    assert exported.points("sentinel_collector_host_service_active") == [
         (value, {"target_id": "spooler"})
     ]
 
 
-async def test_missing_service_emits_nothing(settings, psutil, on_windows):  # pylint: disable=unused-argument
-    meter = _Meter()
+async def test_missing_service_ends_the_series(settings, psutil, on_windows, exported):  # pylint: disable=unused-argument
+    check = HostServiceCheck(settings, exported.meter, target_id="spooler", service_name="Spooler")
+    psutil(services={"Spooler": "running"})
+    assert (await check.run()).ok
     psutil(services={})
-    result = await HostServiceCheck(
-        settings, meter, target_id="spooler", service_name="Spooler"
-    ).run()
+    result = await check.run()
     assert not result.ok
-    assert meter.gauges["sentinel_collector_host_service_active"].samples == []
+    assert not exported.points("sentinel_collector_host_service_active")
 
 
-async def test_load_stays_a_failed_run_without_getloadavg(settings, monkeypatch):
+async def test_load_stays_a_failed_run_without_getloadavg(settings, monkeypatch, exported):
     """No emulated load average on Windows (ADR 0015)."""
     monkeypatch.delattr("collector.checks.host_load.os.getloadavg", raising=False)
-    meter = _Meter()
-    result = await HostLoadCheck(settings, meter).run()
+    result = await HostLoadCheck(settings, exported.meter).run()
     assert not result.ok
-    assert all(not g.samples for g in meter.gauges.values())
+    assert not exported.collect()
 
 
 # ------------------------------------------------------------------ real Windows

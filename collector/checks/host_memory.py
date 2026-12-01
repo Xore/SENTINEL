@@ -2,17 +2,22 @@
 an instantaneous used-ratio snapshot (no delta needed, unlike CPU jiffies).
 
 Emits `sentinel_collector_host_memory_used_ratio` (docs/contracts/METRICS.md,
-Phase 3 host families). A failed read emits nothing.
+Phase 3 host families) only while the latest reading is current
+(`collector.checks.fresh_gauge`): a failed read ends the series instead of
+repeating the previous value.
 """
 from __future__ import annotations
 
 import asyncio
 import sys
+import time
+from collections.abc import Callable
 
 import structlog
 from opentelemetry.metrics import Meter
 
 from collector.checks import BaseCheck, CheckResult, host_windows
+from collector.checks.fresh_gauge import fresh_gauge
 from collector.config import CollectorSettings
 from collector.utils.thread_pool import run_in_thread
 
@@ -80,18 +85,18 @@ class HostMemoryCheck(BaseCheck):
         meter: Meter | None,
         *,
         meminfo_path: str = DEFAULT_MEMINFO_PATH,
+        monotonic: Callable[[], float] = time.monotonic,
         semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
         self._meminfo_path = meminfo_path
-        self._used_ratio = (
-            meter.create_gauge(
-                "sentinel_collector_host_memory_used_ratio",
-                description="Host memory used ratio (1 - MemAvailable/MemTotal)",
-                unit="1",
-            )
-            if meter is not None
-            else None
+        self._used_ratio = fresh_gauge(
+            meter,
+            "sentinel_collector_host_memory_used_ratio",
+            description="Host memory used ratio (1 - MemAvailable/MemTotal)",
+            unit="1",
+            max_age_s=2 * self.interval_s,
+            monotonic=monotonic,
         )
 
     def is_enabled(self) -> bool:
@@ -106,6 +111,7 @@ class HostMemoryCheck(BaseCheck):
             elif sys.platform == "win32":
                 total, available = await run_in_thread(host_windows.read_memory)
             else:
+                self._used_ratio.clear()
                 return CheckResult(ok=False, error=f"unsupported platform: {sys.platform}")
             if total <= 0:
                 raise ValueError(f"non-positive total memory: {total}")
@@ -117,6 +123,7 @@ class HostMemoryCheck(BaseCheck):
         except Exception as exc:  # BaseCheck.run() must never raise
             # `CancelledError` is a `BaseException`, so external cancellation
             # still propagates past this handler as the scheduler requires.
+            self._used_ratio.clear()
             log.warning("check.degraded", check=self.name, error=str(exc))
             # The full message can embed the configured path and raw file
             # content, so it stays in the structured log; the result carries
@@ -124,6 +131,5 @@ class HostMemoryCheck(BaseCheck):
             return CheckResult(ok=False, error=type(exc).__name__)
 
         used_ratio = 1.0 - (available / total)
-        if self._used_ratio is not None:
-            self._used_ratio.set(used_ratio)
+        self._used_ratio.record(used_ratio)
         return CheckResult(ok=True, metrics={"memory_used_ratio": used_ratio}, labels={})
