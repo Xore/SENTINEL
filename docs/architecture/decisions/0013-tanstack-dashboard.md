@@ -55,8 +55,9 @@ Rules that follow from the constraints above:
 - No runtime dependency is loaded from the network; the production bundle is
   self-contained and its dependencies are pinned in a lockfile.
 
-Charting and the topology-map renderer are not TanStack libraries and are
-chosen in the issues that need them (#98, #62).
+Charting and the topology-map renderer are not TanStack libraries. They are
+decided in [ADR 0016](0016-astryx-design-system.md): ECharts for charts and
+cytoscape for the topology map.
 
 ## Consequences
 
