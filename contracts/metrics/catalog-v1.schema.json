@@ -1,0 +1,203 @@
+{
+  "$id": "https://github.com/Xore/SENTINEL/contracts/metrics/catalog-v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SENTINEL metric catalog v1",
+  "description": "Schema for contracts/metrics/catalog-v1.json, the machine-readable source of truth for canonical metric names, types, units, labels and cardinality. Prose and rationale live in docs/contracts/METRICS.md, which must agree with the catalog (checked by collector/tests/contracts). Rules that JSON Schema cannot express (unique names, label constraints being a subset of the declared labels, naming suffixes) are enforced by the tests.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "catalog_version",
+    "source_document",
+    "units",
+    "resource_attributes",
+    "label_definitions",
+    "forbidden_labels",
+    "metrics",
+    "legacy_aliases"
+  ],
+  "properties": {
+    "catalog_version": {
+      "const": "1"
+    },
+    "source_document": {
+      "const": "docs/contracts/METRICS.md"
+    },
+    "units": {
+      "type": "object",
+      "description": "Every unit code a metric may use, with its meaning. Codes are UCUM, except dBm, which is the convention METRICS.md already uses for Wi-Fi signal strength.",
+      "additionalProperties": false,
+      "required": ["1", "s", "By", "By/s", "dBm"],
+      "properties": {
+        "1": {"type": "string"},
+        "s": {"type": "string"},
+        "By": {"type": "string"},
+        "By/s": {"type": "string"},
+        "dBm": {"type": "string"}
+      }
+    },
+    "resource_attributes": {
+      "type": "array",
+      "description": "Attributes every collector metric carries on its OTLP resource. They are not per-point labels.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["otlp_key", "metric_label", "required", "ingest_enforced", "description"],
+        "properties": {
+          "otlp_key": {"type": "string", "minLength": 1},
+          "metric_label": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+          "required": {"type": "boolean"},
+          "ingest_enforced": {
+            "type": "boolean",
+            "description": "True when backend/ingest rejects a request whose attribute is missing or wrong. A required attribute that is not enforced is a documented gap."
+          },
+          "pattern": {"type": "string"},
+          "values": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string"},
+            "uniqueItems": true
+          },
+          "legacy_values": {
+            "type": "array",
+            "items": {"type": "string"},
+            "uniqueItems": true,
+            "description": "Values ingest still accepts for compatibility but collectors no longer emit."
+          },
+          "description": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "label_definitions": {
+      "type": "object",
+      "description": "Label keys permitted on metric points, with a value format and optional global bounds. A metric may narrow these through its label_constraints.",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["description"],
+        "properties": {
+          "description": {"type": "string", "minLength": 1},
+          "pattern": {"type": "string"},
+          "values": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string"},
+            "uniqueItems": true
+          },
+          "max_values": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "forbidden_labels": {
+      "type": "array",
+      "description": "Label keys that must never appear on a metric point (METRICS.md, Label policy).",
+      "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+      "uniqueItems": true
+    },
+    "metrics": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/metric"}
+    },
+    "legacy_aliases": {
+      "type": "array",
+      "description": "Names still emitted for consumers that have not migrated. Each one must point at a canonical metric in metrics[].",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type", "unit", "canonical", "removal"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+          "type": {"enum": ["gauge", "counter", "histogram"]},
+          "unit": {"enum": ["1", "s", "By", "By/s", "dBm"]},
+          "canonical": {"type": "string", "pattern": "^sentinel_collector_[a-z0-9]+(_[a-z0-9]+)*$"},
+          "removal": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "unit",
+        "description",
+        "owner",
+        "status",
+        "phase",
+        "required_labels",
+        "optional_labels",
+        "label_constraints",
+        "cardinality"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^sentinel_collector_[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        "type": {"enum": ["gauge", "counter", "histogram"]},
+        "unit": {"enum": ["1", "s", "By", "By/s", "dBm"]},
+        "description": {"type": "string", "minLength": 1},
+        "owner": {
+          "enum": ["collector"],
+          "description": "Component that emits the metric."
+        },
+        "status": {
+          "enum": ["emitted", "planned"],
+          "description": "emitted: the collector registers and records it. planned: documented but not yet emitted; the test fails as soon as it appears in code, so the status is flipped with the change."
+        },
+        "phase": {
+          "type": "string",
+          "pattern": "^(Phase [0-9]+|Phase C[0-9]+)$",
+          "description": "The METRICS.md section that introduces the family."
+        },
+        "required_labels": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+          "uniqueItems": true,
+          "description": "Family-specific label keys present on every point. Resource attributes are listed in resource_attributes instead."
+        },
+        "optional_labels": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+          "uniqueItems": true,
+          "description": "Label keys that may be absent from a point. No current family has one; the field exists so that a future conditional label is declared rather than invented."
+        },
+        "label_constraints": {
+          "type": "object",
+          "description": "Bounded value sets (values) or per-family maximum distinct values (max_values) for required or optional labels.",
+          "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "values": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "string"},
+                "uniqueItems": true
+              },
+              "max_values": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
+        "cardinality": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_series_per_collector"],
+          "properties": {
+            "max_series_per_collector": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Logical instrument series per collector, before any backend histogram projection. Matches the Cardinality column in METRICS.md."
+            }
+          }
+        }
+      }
+    }
+  }
+}
