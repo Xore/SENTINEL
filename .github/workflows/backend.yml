@@ -6,12 +6,16 @@ on:
     paths:
       - "backend/**"
       - "deploy/hub/**"
+      - "contracts/**"
+      - "contracts/api/**"
       - "docs/contracts/**"
       - ".github/workflows/backend.yml"
   pull_request:
     paths:
       - "backend/**"
       - "deploy/hub/**"
+      - "contracts/**"
+      - "contracts/api/**"
       - "docs/contracts/**"
       - ".github/workflows/backend.yml"
   workflow_dispatch: {}

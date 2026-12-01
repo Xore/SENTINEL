@@ -9,10 +9,12 @@ on:
     branches: [main]
     paths:
       - "collector/**"
+      - "docs/contracts/**"
       - ".github/workflows/collector.yml"
   pull_request:
     paths:
       - "collector/**"
+      - "docs/contracts/**"
       - ".github/workflows/collector.yml"
   workflow_dispatch: {}
 
