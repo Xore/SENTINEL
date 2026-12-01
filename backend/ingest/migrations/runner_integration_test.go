@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -151,57 +153,143 @@ ORDER BY version`)
 	}
 }
 
-// schemaFingerprint summarises tables, columns and indexes of schema. Names
-// are qualified with the schema in some catalogs, so the schema prefix is
-// stripped before comparison.
-func schemaFingerprint(t *testing.T, pool *pgxpool.Pool, schema string) string {
+// fingerprintKind is one catalog query whose rows describe one kind of schema
+// object. Every query takes the schema name as $1 and strips it from the text
+// it returns, so two schemas with identical definitions compare equal.
+type fingerprintKind struct {
+	name  string
+	query string
+}
+
+var fingerprintKinds = []fingerprintKind{
+	{"table", `
+SELECT c.relname
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1::text AND c.relkind IN ('r', 'p')
+ORDER BY c.relname`},
+	{"column", `
+SELECT table_name, column_name, data_type, is_nullable,
+       replace(coalesce(column_default, ''), $1::text || '.', '')
+FROM information_schema.columns
+WHERE table_schema = $1::text
+ORDER BY table_name, column_name`},
+	{"index", `
+SELECT indexname, replace(indexdef, $1::text || '.', '')
+FROM pg_indexes
+WHERE schemaname = $1::text
+ORDER BY indexname`},
+	{"constraint", `
+SELECT cl.relname, c.conname, c.contype::text,
+       replace(pg_get_constraintdef(c.oid), $1::text || '.', '')
+FROM pg_constraint c
+JOIN pg_class cl ON cl.oid = c.conrelid
+JOIN pg_namespace n ON n.oid = cl.relnamespace
+WHERE n.nspname = $1::text
+ORDER BY cl.relname, c.conname`},
+	{"trigger", `
+SELECT cl.relname, t.tgname, replace(pg_get_triggerdef(t.oid), $1::text || '.', '')
+FROM pg_trigger t
+JOIN pg_class cl ON cl.oid = t.tgrelid
+JOIN pg_namespace n ON n.oid = cl.relnamespace
+WHERE n.nspname = $1::text AND NOT t.tgisinternal
+ORDER BY cl.relname, t.tgname`},
+	{"function", `
+SELECT p.proname, replace(pg_get_functiondef(p.oid), $1::text || '.', '')
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = $1::text
+ORDER BY p.proname, p.oid`},
+	{"sequence", `
+SELECT sequencename, data_type::text, start_value::text, increment_by::text,
+       min_value::text, max_value::text, cache_size::text, cycle::text
+FROM pg_sequences
+WHERE schemaname = $1::text
+ORDER BY sequencename`},
+}
+
+// schemaFingerprint is the normalized catalog description of one schema.
+type schemaFingerprint struct {
+	text   string
+	counts map[string]int
+}
+
+func fingerprintSchema(t *testing.T, pool *pgxpool.Pool, schema string) schemaFingerprint {
 	t.Helper()
 	ctx := context.Background()
 	var out bytes.Buffer
+	counts := make(map[string]int, len(fingerprintKinds))
 
-	rows, err := pool.Query(ctx, `
-SELECT table_name, column_name, data_type, is_nullable,
-       replace(coalesce(column_default, ''), $1 || '.', '')
-FROM information_schema.columns
-WHERE table_schema = $1
-ORDER BY table_name, column_name`, schema)
-	if err != nil {
-		t.Fatalf("columns of %s: %v", schema, err)
-	}
-	for rows.Next() {
-		var table, column, dataType, nullable, def string
-		if err := rows.Scan(&table, &column, &dataType, &nullable, &def); err != nil {
-			rows.Close()
-			t.Fatalf("scan columns: %v", err)
+	for _, kind := range fingerprintKinds {
+		rows, err := pool.Query(ctx, kind.query, schema)
+		if err != nil {
+			t.Fatalf("fingerprint %s of %s: %v", kind.name, schema, err)
 		}
-		fmt.Fprintf(&out, "column %s.%s %s null=%s default=%s\n", table, column, dataType, nullable, def)
+		for rows.Next() {
+			values, err := rows.Values()
+			if err != nil {
+				rows.Close()
+				t.Fatalf("scan fingerprint %s: %v", kind.name, err)
+			}
+			parts := make([]string, len(values))
+			for i, v := range values {
+				if v == nil {
+					parts[i] = "NULL"
+				} else {
+					parts[i] = fmt.Sprint(v)
+				}
+			}
+			counts[kind.name]++
+			fmt.Fprintf(&out, "%s %s\n", kind.name, strings.Join(parts, " | "))
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("iterate fingerprint %s: %v", kind.name, err)
+		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate columns: %v", err)
-	}
+	return schemaFingerprint{text: out.String(), counts: counts}
+}
 
-	rows, err = pool.Query(ctx, `
-SELECT indexname, replace(indexdef, $1 || '.', '')
-FROM pg_indexes
-WHERE schemaname = $1
-ORDER BY indexname`, schema)
-	if err != nil {
-		t.Fatalf("indexes of %s: %v", schema, err)
+// migrationObjectKinds maps each kind of fingerprinted object to the SQL that
+// creates it. A kind whose pattern appears in the migrations must appear in
+// the fingerprint, so a fingerprint that silently stops covering an object
+// kind fails the test instead of passing vacuously.
+var migrationObjectKinds = map[string]*regexp.Regexp{
+	"table":      regexp.MustCompile(`(?i)create\s+table\b`),
+	"column":     regexp.MustCompile(`(?i)create\s+table\b|add\s+column\b`),
+	"index":      regexp.MustCompile(`(?i)create\s+(unique\s+)?index\b`),
+	"constraint": regexp.MustCompile(`(?i)\bcheck\s*\(|\breferences\b|primary\s+key|\bunique\b`),
+	"trigger":    regexp.MustCompile(`(?i)create\s+trigger\b`),
+	"function":   regexp.MustCompile(`(?i)create\s+(or\s+replace\s+)?function\b`),
+	"sequence":   regexp.MustCompile(`(?i)create\s+sequence\b|\bserial\b|as\s+identity\b`),
+}
+
+// assertFingerprintCoverage fails unless the fingerprint is non-empty and has
+// at least one entry of every object kind the migrations create.
+func assertFingerprintCoverage(t *testing.T, fp schemaFingerprint, migrationSQL string) {
+	t.Helper()
+	if strings.TrimSpace(fp.text) == "" {
+		t.Fatal("schema fingerprint is empty")
 	}
-	for rows.Next() {
-		var name, def string
-		if err := rows.Scan(&name, &def); err != nil {
-			rows.Close()
-			t.Fatalf("scan indexes: %v", err)
+	// Comments are removed so prose such as "the serial it replaced" cannot
+	// make the check demand an object kind that the SQL never creates.
+	var code strings.Builder
+	for _, line := range strings.Split(migrationSQL, "\n") {
+		if i := strings.Index(line, "--"); i >= 0 {
+			line = line[:i]
 		}
-		fmt.Fprintf(&out, "index %s %s\n", name, def)
+		code.WriteString(line)
+		code.WriteString("\n")
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate indexes: %v", err)
+	for kind, pattern := range migrationObjectKinds {
+		if !pattern.MatchString(code.String()) {
+			continue
+		}
+		if fp.counts[kind] == 0 {
+			t.Fatalf("migrations create %s objects but the schema fingerprint has none", kind)
+		}
+		t.Logf("fingerprint covers %d %s entries", fp.counts[kind], kind)
 	}
-	return out.String()
 }
 
 func TestEmptyDatabaseMigratesToHead(t *testing.T) {
@@ -265,15 +353,21 @@ func TestUpgradeFromPreviousHeadMatchesFreshInstall(t *testing.T) {
 	if err := NewRunner(upgraded).Run(ctx); err != nil {
 		t.Fatalf("upgrade to head error = %v", err)
 	}
-	assertLedgerMatches(t, upgraded, all)
 
 	fresh := migratedPool(t, "migtest_fresh")
-	gotUpgrade := schemaFingerprint(t, upgraded, "migtest_upgrade")
-	wantFresh := schemaFingerprint(t, fresh, "migtest_fresh")
-	if gotUpgrade != wantFresh {
-		t.Fatalf("upgraded schema differs from fresh install\n--- upgraded\n%s\n--- fresh\n%s",
-			gotUpgrade, wantFresh)
+	gotUpgrade := fingerprintSchema(t, upgraded, "migtest_upgrade")
+	wantFresh := fingerprintSchema(t, fresh, "migtest_fresh")
+	var migrationSQL strings.Builder
+	for _, item := range all {
+		migrationSQL.WriteString(item.sql)
+		migrationSQL.WriteString("\n")
 	}
+	assertFingerprintCoverage(t, wantFresh, migrationSQL.String())
+	if gotUpgrade.text != wantFresh.text {
+		t.Fatalf("upgraded schema differs from fresh install\n--- upgraded\n%s\n--- fresh\n%s",
+			gotUpgrade.text, wantFresh.text)
+	}
+	assertLedgerMatches(t, upgraded, all)
 }
 
 func TestTamperedAppliedMigrationIsRejected(t *testing.T) {
