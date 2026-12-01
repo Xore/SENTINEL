@@ -19,3 +19,11 @@ Optional settings:
 The API never issues tokens. An identity provider or the deployment's
 authentication boundary issues short-lived tokens according to
 `docs/contracts/API.md`.
+
+## Contracts
+
+The REST and WebSocket contracts are `contracts/api/openapi-v1.json` (OpenAPI
+3.1) and `contracts/api/asyncapi-v1.json` (AsyncAPI 3.0). `docs/contracts/API.md`
+describes their behaviour. `go test ./...` validates both documents against their
+meta-schemas, checks that every operation declares its required responses, and
+checks that the router's responses conform to the OpenAPI document.
