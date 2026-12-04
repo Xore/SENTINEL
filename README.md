@@ -1,4 +1,7 @@
 # SENTINEL
+
+# NOT USABLE RIGHT NOW
+
 ### Scalable Edge Network Telemetry and Intelligent Network ELement
 
 > **This branch (`main`) is the v2 greenfield rewrite — a distributed, multi-site
