@@ -41,7 +41,7 @@ _SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.@\\-]*$")
 def validate_dns_label(value: str, field_name: str = "target_id") -> str:
     """ADR 0009 identifier: the only kind of value allowed as an identity or
     `target_id` metric label."""
-    if not isinstance(value, str) or not DNS_LABEL_RE.match(value):
+    if not isinstance(value, str) or not DNS_LABEL_RE.fullmatch(value):
         raise ValueError(
             f"{field_name} must be a lowercase RFC 1123 DNS label 1-63 characters "
             f"long, matching [a-z0-9]([a-z0-9-]*[a-z0-9])? (ADR 0009): got {value!r}"

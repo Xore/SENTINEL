@@ -163,11 +163,16 @@ def _dns_fixture_values() -> list[tuple[str, bool]]:
 
 @pytest.mark.parametrize(
     ("value", "valid"),
-    # Trailing-newline values are covered by the xfail test below.
-    [(v, ok) for v, ok in _dns_fixture_values() if not v.endswith("\n")],
+    _dns_fixture_values(),
 )
 def test_collector_config_dns_label_agrees_with_contract(value: str, valid: bool) -> None:
-    assert (validation.DNS_LABEL_RE.match(value) is not None) is valid, value
+    try:
+        validation.validate_dns_label(value)
+    except ValueError:
+        accepted = False
+    else:
+        accepted = True
+    assert accepted is valid, value
 
 
 @pytest.mark.parametrize(("value", "valid"), _dns_fixture_values())
@@ -187,16 +192,9 @@ def test_envelope_uuid_check_agrees_with_contract(value: str, valid: bool) -> No
     assert (pattern.fullmatch(value) is not None) is valid, value
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "validation.DNS_LABEL_RE is anchored with '$' and matched with re.match, "
-        "so it accepts a trailing newline that the contract rejects. Reported on #236; "
-        "fix by using fullmatch, then remove this marker."
-    ),
-)
 def test_collector_config_dns_label_rejects_trailing_newline() -> None:
-    assert validation.DNS_LABEL_RE.match("site-a\n") is None
+    with pytest.raises(ValueError, match="target_id"):
+        validation.validate_dns_label("site-a\n")
 
 
 # --- identifiers the collector mints -----------------------------------------

@@ -13,7 +13,7 @@ class TestValidators:
     def test_target_id_accepts_dns_labels(self, value):
         assert validation.validate_target_id(value) == value
 
-    @pytest.mark.parametrize("value", ["", "Root", "-a", "a-", "a_b", "x" * 64, "a.b"])
+    @pytest.mark.parametrize("value", ["", "Root", "-a", "a-", "a_b", "x" * 64, "a.b", "site-a\n"])
     def test_target_id_rejects_everything_else(self, value):
         with pytest.raises(ValueError, match="target_id"):
             validation.validate_target_id(value)

@@ -67,7 +67,10 @@ func TestRoleAndUUIDRules(t *testing.T) {
 	if err != nil || !validUUID(id) {
 		t.Fatalf("newUUID() = %q, %v", id, err)
 	}
-	for _, invalid := range []string{"", "not-a-uuid", "A682BCEA-B46D-4C7F-91E5-A5760D4E5EF8"} {
+	if !validUUID("0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c") {
+		t.Fatal("UUIDv7 rejected")
+	}
+	for _, invalid := range []string{"", "not-a-uuid", "A682BCEA-B46D-4C7F-91E5-A5760D4E5EF8", "123e4567-e89b-12d3-a456-426614174000", "123e4567-e89b-42d3-7456-426614174000"} {
 		if validUUID(invalid) {
 			t.Fatalf("validUUID(%q) = true", invalid)
 		}

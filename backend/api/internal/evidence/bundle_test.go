@@ -195,13 +195,26 @@ func TestManifestTimestampAndCaptureBounds(t *testing.T) {
 
 func validMetadata() Metadata {
 	return Metadata{
-		BundleID:    "123e4567-e89b-12d3-a456-426614174000",
+		BundleID:    "123e4567-e89b-42d3-a456-426614174000",
 		TenantID:    "tenant-1",
 		SiteID:      "site-1",
 		CaptureFrom: time.Date(2026, 7, 28, 12, 0, 0, 123, time.UTC),
 		CaptureTo:   time.Date(2026, 7, 28, 12, 5, 0, 456, time.UTC),
 		GeneratedAt: time.Date(2026, 7, 28, 12, 5, 1, 789, time.UTC),
 		Producer:    "api/1.0.0",
+	}
+}
+
+func TestBundleIDUUIDVersionAndVariant(t *testing.T) {
+	for _, accepted := range []string{"123e4567-e89b-42d3-a456-426614174000", "0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c"} {
+		if !validUUID(accepted) {
+			t.Errorf("validUUID(%q) = false", accepted)
+		}
+	}
+	for _, rejected := range []string{"123e4567-e89b-12d3-a456-426614174000", "123e4567-e89b-42d3-7456-426614174000"} {
+		if validUUID(rejected) {
+			t.Errorf("validUUID(%q) = true", rejected)
+		}
 	}
 }
 

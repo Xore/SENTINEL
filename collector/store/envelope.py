@@ -30,7 +30,7 @@ class EnvelopeError(ValueError):
 
 
 def _validate_dns_label(value: str, field_name: str) -> str:
-    if not isinstance(value, str) or not _DNS_LABEL_RE.match(value):
+    if not isinstance(value, str) or not _DNS_LABEL_RE.fullmatch(value):
         raise EnvelopeError(f"{field_name} must be a lowercase RFC 1123 DNS label: got {value!r}")
     return value
 
