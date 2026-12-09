@@ -28,6 +28,7 @@ from collector.updater.manifest import (
     key_id,
     load_public_key_pem,
     parse_canonical,
+    parse_version,
     verify,
     verify_signature,
 )
@@ -150,6 +151,30 @@ def test_non_object_or_non_json_is_rejected(data):
 
 
 # ------------------------------------------------------------- field domains
+
+
+def test_parse_version_rejects_trailing_newline():
+    with pytest.raises(ManifestError) as exc_info:
+        parse_version("2.0.0\n")
+    assert _reason(exc_info) == "invalid_version"
+
+
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    [
+        ("collector_version", "invalid_version"),
+        ("min_supported_from_version", "invalid_version"),
+        ("sha256", "invalid_sha256"),
+        ("signing_key_id", "invalid_key_id"),
+    ],
+)
+def test_manifest_fields_reject_trailing_newline(field, reason):
+    values = json.loads((GOLDEN_DIR / "golden-manifest.json").read_bytes())
+    values[field] += "\n"
+
+    with pytest.raises(ManifestError) as exc_info:
+        parse_canonical(canonical(values))
+    assert _reason(exc_info) == reason
 
 
 @pytest.mark.parametrize(

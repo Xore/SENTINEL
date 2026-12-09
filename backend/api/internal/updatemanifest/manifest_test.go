@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -112,6 +113,26 @@ func TestParseCanonicalRejectsAlternateRepresentations(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseCanonical(data); err == nil {
 				t.Fatal("non-canonical manifest unexpectedly parsed")
+			}
+		})
+	}
+}
+
+func TestParseCanonicalRejectsTrailingNewlinesInFields(t *testing.T) {
+	golden := mustRead(t, "testdata/golden-manifest.json")
+	for _, field := range []string{"collector_version", "min_supported_from_version", "sha256", "signing_key_id"} {
+		t.Run(field, func(t *testing.T) {
+			var values map[string]any
+			if err := json.Unmarshal(golden, &values); err != nil {
+				t.Fatal(err)
+			}
+			values[field] = values[field].(string) + "\n"
+			data, err := json.Marshal(values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseCanonical(data); err == nil || !strings.HasPrefix(err.Error(), field) {
+				t.Fatalf("expected validation error for %s, got %v", field, err)
 			}
 		})
 	}
