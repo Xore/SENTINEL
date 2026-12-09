@@ -590,7 +590,7 @@ class _YamlSettingsSource(PydanticBaseSettingsSource):
 
 # The YAML path is stashed at module scope so settings_customise_sources (a
 # classmethod pydantic calls with no access to our kwargs) can reach it.
-_yaml_path: Path | None = None
+_yaml_path: Path | None = None  # pylint: disable=invalid-name
 
 
 class CollectorSettings(BaseSettings):
