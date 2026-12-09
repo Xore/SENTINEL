@@ -47,9 +47,9 @@ MAX_VALIDITY = timedelta(days=31)
 MAX_MANIFEST_BYTES = 4096
 PLATFORMS = frozenset({"linux/amd64", "linux/arm64"})
 
-_VERSION_RE = re.compile(r"^2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
-_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
-_KEY_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+_VERSION_RE = re.compile(r"2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+_KEY_ID_RE = re.compile(r"[0-9a-f]{16}")
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _SIGNATURE_SIZE = 64
 _PUBLIC_KEY_SIZE = 32
@@ -128,7 +128,7 @@ def _canonical(values: dict[str, Any]) -> bytes:
 
 def parse_version(value: str) -> tuple[int, int, int]:
     """A stable SENTINEL v2 version, exactly `2.x.y`."""
-    if not isinstance(value, str) or not _VERSION_RE.match(value):
+    if not isinstance(value, str) or not _VERSION_RE.fullmatch(value):
         raise ManifestError("invalid_version", "must be a stable 2.x.y version")
     major, minor, patch = (int(part) for part in value.split("."))
     return major, minor, patch
@@ -192,7 +192,7 @@ def _validate(values: dict[str, Any]) -> Manifest:
         raise ManifestError("invalid_min_supported", "exceeds collector_version")
     if manifest.platform not in PLATFORMS:
         raise ManifestError("unsupported_platform")
-    if not _DIGEST_RE.match(manifest.sha256):
+    if not _DIGEST_RE.fullmatch(manifest.sha256):
         raise ManifestError("invalid_sha256")
     if not 0 < manifest.size_bytes <= MAX_ARTIFACT_SIZE:
         raise ManifestError("invalid_size")
@@ -202,7 +202,7 @@ def _validate(values: dict[str, Any]) -> Manifest:
         raise ManifestError("invalid_window", "expires_at must be after not_before")
     if expires_at - not_before > MAX_VALIDITY:
         raise ManifestError("invalid_window", "validity exceeds 31 days")
-    if not _KEY_ID_RE.match(manifest.signing_key_id):
+    if not _KEY_ID_RE.fullmatch(manifest.signing_key_id):
         raise ManifestError("invalid_key_id")
     _decode_signature(manifest.signature)
     return manifest
