@@ -14,7 +14,7 @@
       "metric_label": "site_id",
       "required": true,
       "ingest_enforced": true,
-      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
       "description": "ADR 0009 site identifier. Certificate-bound: ingest rejects a mismatch with the client certificate."
     },
     {
@@ -22,7 +22,7 @@
       "metric_label": "collector_id",
       "required": true,
       "ingest_enforced": true,
-      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
       "description": "ADR 0009 collector identifier. Certificate-bound: ingest rejects a mismatch with the client certificate."
     },
     {
@@ -44,15 +44,15 @@
   ],
   "label_definitions": {
     "site_id": {
-      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
       "description": "Resource attribute; never a point label in practice. Listed so that identity-label rules have one definition."
     },
     "collector_id": {
-      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
       "description": "Resource attribute; never a point label in practice."
     },
     "target_id": {
-      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
       "max_values": 32,
       "description": "Operator-assigned DNS-label identifier for a configured target. Never derived from the host, address, URL or path. Each family narrows the bound in label_constraints."
     },
