@@ -177,6 +177,10 @@ func validUUID(value string) bool {
 	if len(value) != 36 {
 		return false
 	}
+	if (value[14] != '4' && value[14] != '7') ||
+		(value[19] != '8' && value[19] != '9' && value[19] != 'a' && value[19] != 'b') {
+		return false
+	}
 	for index, character := range value {
 		if index == 8 || index == 13 || index == 18 || index == 23 {
 			if character != '-' {

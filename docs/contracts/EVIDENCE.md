@@ -26,7 +26,7 @@ bytes and SHA-256 digest.
 `manifest.json` is compact UTF-8 JSON with fields in the following order:
 
 ```json
-{"schema_version":1,"bundle_id":"123e4567-e89b-12d3-a456-426614174000","tenant_id":"tenant-1","site_id":"site-1","capture_from":"2026-07-28T12:00:00Z","capture_to":"2026-07-28T12:05:00Z","generated_at":"2026-07-28T12:05:01Z","producer":"api/1.0.0","entries":[{"path":"status.txt","media_type":"text/plain","size":3,"sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"}]}
+{"schema_version":1,"bundle_id":"123e4567-e89b-42d3-a456-426614174000","tenant_id":"tenant-1","site_id":"site-1","capture_from":"2026-07-28T12:00:00Z","capture_to":"2026-07-28T12:05:00Z","generated_at":"2026-07-28T12:05:01Z","producer":"api/1.0.0","entries":[{"path":"status.txt","media_type":"text/plain","size":3,"sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"}]}
 ```
 
 Timestamps are canonical UTC RFC 3339 values. `capture_to` is strictly after

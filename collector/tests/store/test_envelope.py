@@ -57,7 +57,9 @@ class TestConstruction:
 
 
 class TestValidation:
-    @pytest.mark.parametrize("bad", ["Site-A", "site_a", "-site", "site-", "a" * 64, ""])
+    @pytest.mark.parametrize(
+        "bad", ["Site-A", "site_a", "-site", "site-", "a" * 64, "", "site-a\n"]
+    )
     def test_rejects_invalid_site_id(self, bad):
         with pytest.raises(EnvelopeError, match="site_id"):
             _make(site_id=bad)

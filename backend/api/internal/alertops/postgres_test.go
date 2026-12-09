@@ -228,7 +228,10 @@ func TestValidUUID(t *testing.T) {
 	if !validUUID(id) {
 		t.Fatalf("newUUID() = %q rejected by validUUID", id)
 	}
-	for _, bad := range []string{"", "x", "00000000-0000-4000-8000-00000000000G", "00000000000040008000000000000000"} {
+	if !validUUID("0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c") {
+		t.Fatal("UUIDv7 rejected")
+	}
+	for _, bad := range []string{"", "x", "00000000-0000-4000-8000-00000000000G", "00000000000040008000000000000000", "123e4567-e89b-12d3-a456-426614174000", "123e4567-e89b-42d3-7456-426614174000"} {
 		if validUUID(bad) {
 			t.Fatalf("validUUID(%q) = true", bad)
 		}

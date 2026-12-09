@@ -4,6 +4,7 @@ package httpapi
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Xore/analyseLaptop/backend/api/internal/alertops"
@@ -22,6 +24,8 @@ import (
 )
 
 const principalKey = "sentinel.principal"
+
+var fallbackRequestIDSequence atomic.Uint64
 
 // Registry is the storage boundary used by the HTTP API.
 type Registry interface {
@@ -483,9 +487,14 @@ func securityHeaders() gin.HandlerFunc {
 }
 
 func newRequestID() string {
+	return newRequestIDFrom(rand.Reader)
+}
+
+func newRequestIDFrom(source io.Reader) string {
 	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return time.Now().UTC().Format("20060102T150405.000000000")
+	if _, err := io.ReadFull(source, value[:]); err != nil {
+		binary.BigEndian.PutUint64(value[:8], uint64(time.Now().UnixNano()))
+		binary.BigEndian.PutUint64(value[8:], fallbackRequestIDSequence.Add(1))
 	}
 	return hex.EncodeToString(value[:])
 }
