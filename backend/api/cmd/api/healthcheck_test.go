@@ -34,3 +34,19 @@ func TestProbeReadinessUnreachable(t *testing.T) {
 		t.Fatalf("probeReadiness() = %d, want 1", got)
 	}
 }
+
+func TestProbeReadinessRejectsRedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirect := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.Redirect(writer, request, target.URL+"/readyz", http.StatusFound)
+	}))
+	defer redirect.Close()
+
+	if got := probeReadiness(redirect.URL + "/readyz"); got != 1 {
+		t.Fatalf("probeReadiness() = %d, want 1 for redirect", got)
+	}
+}

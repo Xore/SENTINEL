@@ -90,3 +90,17 @@ func TestCheckReadiness(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeReadinessRejectsRedirect(t *testing.T) {
+	target := newReadinessServer(http.StatusOK)
+	defer target.Close()
+	redirect := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.Redirect(writer, request, target.URL+"/readyz", http.StatusFound)
+	}))
+	defer redirect.Close()
+
+	t.Setenv("SENTINEL_INGEST_TLS_CERT_FILE", writeCertificate(t, redirect))
+	if got := probeReadiness(redirect.URL + "/readyz"); got != 1 {
+		t.Fatalf("probeReadiness() = %d, want 1 for redirect", got)
+	}
+}
