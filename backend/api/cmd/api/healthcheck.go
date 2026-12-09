@@ -12,7 +12,12 @@ import (
 // distroless (no shell, no wget), so the binary probes its own readiness
 // endpoint and exits 0 only for a 2xx response.
 func probeReadiness(url string) int {
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	response, err := client.Get(url)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "readiness probe failed: %v\n", err)
