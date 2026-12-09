@@ -39,8 +39,8 @@ _MAX_AUTO_WORKERS = 8
 _MIN_AUTO_WORKERS = 2
 
 _lock = threading.Lock()
-_pool: ThreadPoolExecutor | None = None
-_workers: int | None = None
+_pool: ThreadPoolExecutor | None = None  # pylint: disable=invalid-name
+_workers: int | None = None  # pylint: disable=invalid-name
 
 
 def default_worker_count() -> int:
