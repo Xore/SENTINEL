@@ -16,9 +16,13 @@ import (
 // represents exactly (RFC 7493 I-JSON). Payload numbers are limited to it.
 const maxSafeInteger = 1<<53 - 1
 
+// The payload object counts as the first container.
+const maxPayloadDepth = 64
+
 // Fixed error values. Their text names a rule, never the input, so a rejected
 // document cannot leak through an error message into logs.
 var (
+	errPayloadDepth    = errors.New("nesting too deep")
 	errMalformedJSON   = errors.New("not valid JSON")
 	errDuplicateMember = errors.New("duplicate object member name")
 	errLoneSurrogate   = errors.New("lone surrogate escape")
@@ -203,7 +207,7 @@ func escapedUnit(data []byte, match []int) (int, bool) {
 func rejectDuplicateKeys(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if err := walkValue(dec); err != nil {
+	if err := walkValue(dec, 0, false); err != nil {
 		return err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -212,7 +216,7 @@ func rejectDuplicateKeys(data []byte) error {
 	return nil
 }
 
-func walkValue(dec *json.Decoder) error {
+func walkValue(dec *json.Decoder, depth int, inPayload bool) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return errMalformedJSON
@@ -220,6 +224,14 @@ func walkValue(dec *json.Decoder) error {
 	delim, ok := tok.(json.Delim)
 	if !ok {
 		return nil
+	}
+	// The top-level envelope is at depth zero. Only its payload can
+	// legally reach this limit, but bound recursion for other fields too.
+	if depth > maxPayloadDepth {
+		if inPayload {
+			return errPayloadDepth
+		}
+		return errMalformedJSON
 	}
 	switch delim {
 	case '{':
@@ -234,13 +246,13 @@ func walkValue(dec *json.Decoder) error {
 				return errDuplicateMember
 			}
 			seen[key] = struct{}{}
-			if err := walkValue(dec); err != nil {
+			if err := walkValue(dec, depth+1, inPayload || (depth == 0 && key == "payload")); err != nil {
 				return err
 			}
 		}
 	case '[':
 		for dec.More() {
-			if err := walkValue(dec); err != nil {
+			if err := walkValue(dec, depth+1, inPayload); err != nil {
 				return err
 			}
 		}

@@ -36,16 +36,17 @@ var (
 	sha256RE         = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )
 
+// Report the alphabetically first missing field, matching the Python decoder.
 var requiredFields = []string{
-	"schema_version",
+	"content_sha256",
 	"event_id",
 	"event_type",
-	"occurred_at",
-	"observed_at",
-	"site_id",
 	"idempotency_key",
-	"content_sha256",
+	"observed_at",
+	"occurred_at",
 	"payload",
+	"schema_version",
+	"site_id",
 }
 
 var optionalFields = []string{
@@ -93,6 +94,9 @@ func Decode(data []byte) (*Envelope, error) {
 		return nil, invalid("document", err.Error())
 	}
 	if err := rejectDuplicateKeys(data); err != nil {
+		if errors.Is(err, errPayloadDepth) {
+			return nil, invalid("payload", err.Error())
+		}
 		if errors.Is(err, errDuplicateMember) {
 			return nil, invalid("document", err.Error())
 		}

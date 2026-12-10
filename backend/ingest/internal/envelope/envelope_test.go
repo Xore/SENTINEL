@@ -295,7 +295,10 @@ func TestIdempotencyKeyPatternAndLengthAreEnforced(t *testing.T) {
 	for _, key := range []string{"short", strings.Repeat("a", 129)} {
 		doc := baseDoc(t, `{}`, `{}`)
 		doc["idempotency_key"] = key
-		mustReject(t, encode(t, doc), "idempotency_key")
+		_, err := Decode(encode(t, doc))
+		if !errors.Is(err, ErrInvalid) || err.Error() != errPrefix+"idempotency_key: does not match the contract" {
+			t.Fatalf("unexpected idempotency key error: %v", err)
+		}
 	}
 }
 
@@ -303,5 +306,5 @@ func TestDeeplyNestedDocumentIsRejectedWithoutPanic(t *testing.T) {
 	const depth = 200000
 	nested := `"payload":{"x":` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `}`
 	data := []byte(strings.Replace(string(encode(t, baseDoc(t, `{}`, `{}`))), `"payload":{}`, nested, 1))
-	mustReject(t, data, "")
+	mustReject(t, data, "payload")
 }
