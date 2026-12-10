@@ -37,9 +37,9 @@ resource promotion, so the table gives both the OTLP key and the metric label.
 | `service.name` | `service_name` | `sentinel-collector` (ingest also accepts the legacy `analyselaptop-collector`) | yes |
 | `service.version` | `service_version` | released collector semantic version | **no**: a missing version is accepted today (follow-up) |
 
-Ingest rejects a request whose `site_id`, `collector_id` or `service.name` is
-missing or conflicts with the client certificate. It does not yet reject a
-request without `service.version`.
+Ingest requires `site_id` and `collector_id` to match the client certificate.
+It requires `service.name` to be `sentinel-collector` or the legacy
+`analyselaptop-collector`. The `service.version` attribute is currently optional.
 
 ## Label policy
 
