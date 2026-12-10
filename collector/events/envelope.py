@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 SCHEMA_VERSION = 1
+MAX_PAYLOAD_DEPTH = 64
 MAX_SAFE_INTEGER = 2**53 - 1
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
@@ -226,6 +227,13 @@ def _utf16_sort_key(key: object) -> bytes:
 
 def canonical_json(value: object) -> str:
     """RFC 8785 (JCS) serialization for the JSON subset the envelope allows."""
+    return _canonical_json(value, MAX_PAYLOAD_DEPTH)
+
+
+def _canonical_json(value: object, remaining_depth: int) -> str:
+    """Each array or object consumes one level of the container budget."""
+    if isinstance(value, (list, dict)) and remaining_depth == 0:
+        raise EventEnvelopeError("nesting too deep")
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -239,11 +247,12 @@ def canonical_json(value: object) -> str:
     if isinstance(value, str):
         return _canonical_string(value)
     if isinstance(value, list):
-        return "[" + ",".join(canonical_json(item) for item in value) + "]"
+        return "[" + ",".join(_canonical_json(item, remaining_depth - 1) for item in value) + "]"
     if isinstance(value, dict):
         members: list[str] = []
         for key in sorted(value, key=_utf16_sort_key):
-            members.append(f"{_canonical_string(key)}:{canonical_json(value[key])}")
+            member = _canonical_json(value[key], remaining_depth - 1)
+            members.append(f"{_canonical_string(key)}:{member}")
         return "{" + ",".join(members) + "}"
     raise EventEnvelopeError(f"unsupported JSON value type: {type(value).__name__}")
 
@@ -365,7 +374,8 @@ class EventEnvelope:  # pylint: disable=too-many-instance-attributes
 
     def to_json_bytes(self) -> bytes:
         """Deterministic UTF-8 JSON: RFC 8785 member ordering, no insignificant whitespace."""
-        return canonical_json(self.to_dict()).encode("utf-8")
+        # The envelope object is outside the payload depth budget.
+        return _canonical_json(self.to_dict(), MAX_PAYLOAD_DEPTH + 1).encode("utf-8")
 
     @classmethod
     def from_json_bytes(cls, data: bytes) -> EventEnvelope:

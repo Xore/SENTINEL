@@ -75,6 +75,7 @@
       "pattern": "^[a-f0-9]{64}$"
     },
     "payload": {
+      "description": "Maximum nesting depth is 64, enforced by the decoders. The payload object counts as depth 1. Each nested object or array adds one level, including empty containers. Scalars add no level.",
       "type": "object"
     }
   },

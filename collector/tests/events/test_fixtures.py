@@ -20,6 +20,7 @@ To regenerate after an intentional contract change (from the repository root):
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import sys
 from datetime import UTC, datetime
@@ -54,6 +55,7 @@ SCHEMA_EXPECTATIONS: dict[str, tuple[str, str]] = {
     "event-id-uuid-version-1.json": ("event_id", "event_id"),
     "event-type-without-dot.json": ("event_type", "event_type"),
     "missing-event-id.json": ("event_id", "event_id"),
+    "missing-multiple-fields.json": ("schema_version", "event_id"),
     "missing-payload.json": ("payload", "payload"),
     "observed-at-missing-designator.json": ("observed_at", "observed_at"),
     "observed-at-month-13.json": ("observed_at", "observed_at"),
@@ -79,7 +81,15 @@ DECODER_EXPECTATIONS: dict[str, str] = {
     "idempotency-key-mismatch.json": "idempotency_key",
     "lone-surrogate.json": "document",
     "out-of-range-integer.json": "payload",
+    "payload-depth-65.json": "payload",
 }
+
+
+def _nested_payload(depth: int) -> dict[str, Any]:
+    value: Any = 1
+    for level in range(depth - 1):
+        value = [value] if level % 2 == 0 else {"x": value}
+    return {"x": value}
 
 
 def _valid_cases() -> dict[str, EventEnvelope]:
@@ -118,6 +128,14 @@ def _valid_cases() -> dict[str, EventEnvelope]:
             observed_at=_AFTER_MIDNIGHT,
             payload={"nested": {"empty_object": {}, "empty_array": []}, "flag": False},
         ),
+        "py-payload-depth-64.json": EventEnvelope.create(
+            event_id=_HEARTBEAT_ID,
+            event_type="federation.heartbeat",
+            site_id="site-c",
+            occurred_at=_AFTER_MIDNIGHT,
+            observed_at=_AFTER_MIDNIGHT,
+            payload=_nested_payload(64),
+        ),
         "py-heartbeat-no-optional-fields.json": EventEnvelope.create(
             event_id=_HEARTBEAT_ID,
             event_type="federation.heartbeat",
@@ -148,6 +166,9 @@ def _schema_mutations() -> dict[str, dict[str, Any]]:
     def new_event_id(obj: dict[str, Any], value: str) -> None:
         obj.update(event_id=value, idempotency_key=value)
 
+    cases["missing-multiple-fields.json"] = {
+        k: v for k, v in base.items() if k not in {"event_id", "schema_version"}
+    }
     case("missing-event-id.json", lambda o: o.pop("event_id"))
     case("missing-payload.json", lambda o: o.pop("payload"))
     case("unknown-top-level-field.json", lambda o: o.update(extra=True))
@@ -198,10 +219,19 @@ def _decoder_only_cases() -> dict[str, bytes]:
 
     mismatch = copy.deepcopy(_valid_base())
     mismatch["idempotency_key"] = _OTHER_ID
+    too_deep = _valid_base()
+    too_deep["payload"] = _nested_payload(65)
+    # This fixture uses only ASCII keys and an integer, so compact sorted
+    # JSON gives the canonical bytes even beyond the producer's depth limit.
+    payload_bytes = json.dumps(too_deep["payload"], separators=(",", ":")).encode()
+    too_deep["content_sha256"] = hashlib.sha256(payload_bytes).hexdigest()
     checksum = copy.deepcopy(_valid_base())
     checksum["content_sha256"] = "0" * 64
     return {
         "idempotency-key-mismatch.json": canonical_json(mismatch).encode("utf-8"),
+        "payload-depth-65.json": json.dumps(
+            too_deep, separators=(",", ":"), sort_keys=True
+        ).encode(),
         "checksum-mismatch.json": canonical_json(checksum).encode("utf-8"),
         "duplicate-key-top-level.json": replace_once(
             '"site_id":"site-c"', '"site_id":"site-c","site_id":"site-c"'

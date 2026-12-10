@@ -33,6 +33,9 @@ rules the schema cannot express, and both implementations enforce them.
   other value.
 - `producer` is optional. When present it has exactly `service` and `version`.
 - `payload` is a JSON object. Its shape is typed by `(schema_version, event_type)`.
+  The maximum payload nesting depth is 64. The payload object counts as depth 1.
+  Each nested object or array adds one level, including empty containers.
+  Scalar values add no level.
   Per-type payload schemas are not defined yet.
 - `content_sha256` is the lowercase hex SHA-256 of the RFC 8785 (JCS) canonical
   form of `payload`. Canonicalization:

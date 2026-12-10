@@ -359,7 +359,7 @@ def test_deeply_nested_document_is_a_contract_error_not_a_recursion_error() -> N
 
 
 def test_nesting_too_deep_for_the_canonicalizer_is_a_payload_error() -> None:
-    # Parses as JSON, but canonical_json recurses past the interpreter limit.
+    # This wire document parses as JSON and exceeds the payload depth limit.
     depth = 900
     data = _doc(payload_text='{"x":' + "[" * depth + "]" * depth + "}")
     with pytest.raises(EventEnvelopeError, match="^payload: nesting too deep$"):

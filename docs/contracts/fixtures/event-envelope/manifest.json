@@ -28,6 +28,10 @@
       "decoder_field": "event_id",
       "schema_field": "event_id"
     },
+    "missing-multiple-fields.json": {
+      "decoder_field": "event_id",
+      "schema_field": "schema_version"
+    },
     "missing-payload.json": {
       "decoder_field": "payload",
       "schema_field": "payload"
@@ -101,6 +105,9 @@
       "decoder_field": "document"
     },
     "out-of-range-integer.json": {
+      "decoder_field": "payload"
+    },
+    "payload-depth-65.json": {
       "decoder_field": "payload"
     }
   }
