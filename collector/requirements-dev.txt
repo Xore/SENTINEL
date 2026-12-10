@@ -9,7 +9,7 @@ pyinstaller==6.22.3
 types-PyYAML==6.0.12.20261122
 # Stubs for the Windows-only psutil, so mypy checks host_windows on every OS.
 types-psutil==7.2.2.20261122
-pylint==4.0.9
+pylint==4.1.5
 
 # Event-envelope schema validation in tests only (collector/tests/events).
 jsonschema==4.26.0
