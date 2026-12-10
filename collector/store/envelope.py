@@ -8,6 +8,9 @@ Serialization (`to_bytes`/`from_bytes`) is deterministic sorted-key JSON with
 base64-encoded payload bytes, and `from_bytes` rejects any version other than
 the one this module implements.
 
+New records require a lowercase canonical UUIDv4 or UUIDv7. The v1 reader
+also accepts canonical IDs written by older collectors that allowed any UUID.
+
 Stored by `collector.store.sqlite_queue`; produced and replayed by
 `collector.transport.spool`.
 """
@@ -17,7 +20,7 @@ import base64
 import hashlib
 import json
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import InitVar, dataclass, field, replace
 from datetime import UTC, datetime
 
 from collector.validation import DNS_LABEL_RE as _DNS_LABEL_RE
@@ -35,12 +38,19 @@ def _validate_dns_label(value: str, field_name: str) -> str:
     return value
 
 
-def _validate_event_id(value: str) -> str:
+def _validate_event_id(value: str, *, allow_legacy_uuid: bool) -> None:
+    requirement = "a lowercase canonical UUID"
+    if not allow_legacy_uuid:
+        requirement += "v4 or UUIDv7"
+    error = f"event_id must be {requirement}"
+    if not isinstance(value, str):
+        raise EnvelopeError(error)
     try:
-        parsed = uuid.UUID(str(value))
-    except (ValueError, AttributeError, TypeError) as exc:
-        raise EnvelopeError(f"event_id must be a valid UUID: got {value!r}") from exc
-    return str(parsed)
+        parsed = uuid.UUID(value)
+    except ValueError as exc:
+        raise EnvelopeError(error) from exc
+    if value != str(parsed) or (not allow_legacy_uuid and parsed.version not in (4, 7)):
+        raise EnvelopeError(error)
 
 
 def _validate_exact_int(value: object, field_name: str) -> int:
@@ -85,11 +95,12 @@ class Envelope:  # pylint: disable=too-many-instance-attributes
     attempt_count: int = 0
     version: int = ENVELOPE_VERSION
     checksum: str = ""
+    _allow_legacy_uuid: InitVar[bool] = field(default=False, kw_only=True)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _allow_legacy_uuid: bool) -> None:
         if _validate_exact_int(self.version, "version") != ENVELOPE_VERSION:
             raise EnvelopeError(f"unsupported envelope version: {self.version!r}")
-        object.__setattr__(self, "event_id", _validate_event_id(self.event_id))
+        _validate_event_id(self.event_id, allow_legacy_uuid=_allow_legacy_uuid)
         object.__setattr__(self, "site_id", _validate_dns_label(self.site_id, "site_id"))
         object.__setattr__(
             self, "collector_id", _validate_dns_label(self.collector_id, "collector_id")
@@ -127,7 +138,7 @@ class Envelope:  # pylint: disable=too-many-instance-attributes
         failed delivery attempt is recorded via copy-on-write rather than
         in-place mutation.
         """
-        return replace(self, attempt_count=self.attempt_count + 1)
+        return replace(self, attempt_count=self.attempt_count + 1, _allow_legacy_uuid=True)
 
     def to_bytes(self) -> bytes:
         """Deterministic serialization: sorted-key JSON, base64 payload."""
@@ -181,6 +192,7 @@ class Envelope:  # pylint: disable=too-many-instance-attributes
                 content_type=obj["content_type"],
                 payload=payload,
                 version=version,
+                _allow_legacy_uuid=True,
             )
         except EnvelopeError:
             # Already precise (and an `EnvelopeError` is a `ValueError`, so it

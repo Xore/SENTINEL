@@ -10,6 +10,10 @@ import pytest
 
 from collector.store.envelope import ENVELOPE_VERSION, Envelope, EnvelopeError
 
+EVENT_ID_V4 = "fa5d83b6-44d3-4f91-a948-e15cead9d52d"
+EVENT_ID_V7 = "01959443-816c-740d-8a27-d8150e0a2403"
+LEGACY_EVENT_ID = "b11b9d26-e516-11ee-95f5-325096b39f47"
+
 
 def _make(  # pylint: disable=too-many-arguments
     *,
@@ -26,7 +30,7 @@ def _make(  # pylint: disable=too-many-arguments
 ) -> Envelope:
     now = observed_at or datetime.now(UTC)
     return Envelope(
-        event_id=event_id or str(uuid.uuid4()),
+        event_id=event_id if event_id is not None else str(uuid.uuid4()),
         site_id=site_id,
         collector_id=collector_id,
         observed_at=now,
@@ -45,15 +49,28 @@ class TestConstruction:
         assert len(env.checksum) == 64
         assert env.verify_checksum() is True
 
-    def test_event_id_with_stray_whitespace_is_rejected(self):
-        raw = "  " + str(uuid.uuid4()).upper()
-        with pytest.raises(EnvelopeError, match="event_id"):
-            _make(event_id=raw)
+    @pytest.mark.parametrize("event_id", [EVENT_ID_V4, EVENT_ID_V7])
+    def test_accepts_canonical_event_ids(self, event_id):
+        env = _make(event_id=event_id)
+        assert env.event_id == event_id
+        assert Envelope.from_bytes(env.to_bytes()) == env
 
-    def test_event_id_canonicalizes_case(self):
-        raw = str(uuid.uuid4())
-        env = _make(event_id=raw.upper())
-        assert env.event_id == raw.lower()
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "",
+            EVENT_ID_V4.upper(),
+            EVENT_ID_V4.replace("-", ""),
+            f"{{{EVENT_ID_V4}}}",
+            f" {EVENT_ID_V4}",
+            f"{EVENT_ID_V4}\n",
+            LEGACY_EVENT_ID,
+            "fa5d83b6-44d3-4f91-7948-e15cead9d52d",
+        ],
+    )
+    def test_rejects_noncanonical_or_unsupported_event_id(self, raw):
+        with pytest.raises(EnvelopeError, match="event_id.*UUIDv4 or UUIDv7"):
+            _make(event_id=raw)
 
 
 class TestValidation:
@@ -190,6 +207,27 @@ class TestSerializationRoundTrip:
         env = _make(payload=b"\x00\x01\xff binary")
         obj = json.loads(env.to_bytes())
         assert base64.b64decode(obj["payload_b64"]) == b"\x00\x01\xff binary"
+
+    def test_legacy_record_preserves_event_id_across_retry(self):
+        # Older writers canonicalized UUIDs but did not check their version.
+        original = _make(event_id=EVENT_ID_V4, attempt_count=2)
+        legacy_blob = original.to_bytes().replace(EVENT_ID_V4.encode(), LEGACY_EVENT_ID.encode())
+
+        restored = Envelope.from_bytes(legacy_blob)
+        assert restored.event_id == LEGACY_EVENT_ID
+        assert restored.to_bytes() == legacy_blob
+
+        updated = restored.with_attempt_incremented()
+        assert updated.event_id == LEGACY_EVENT_ID
+        assert updated.attempt_count == 3
+        assert updated.checksum == original.checksum
+        assert Envelope.from_bytes(updated.to_bytes()) == updated
+
+    @pytest.mark.parametrize("event_id", [EVENT_ID_V4.upper(), LEGACY_EVENT_ID.upper(), "broken"])
+    def test_from_bytes_rejects_event_ids_old_writers_could_not_serialize(self, event_id):
+        blob = _make(event_id=EVENT_ID_V4).to_bytes()
+        with pytest.raises(EnvelopeError, match="event_id"):
+            Envelope.from_bytes(blob.replace(EVENT_ID_V4.encode(), event_id.encode()))
 
 
 class TestChecksumCorruption:

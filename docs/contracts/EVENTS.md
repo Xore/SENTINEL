@@ -47,8 +47,9 @@ rules the schema cannot express, and both implementations enforce them.
   - lone surrogate escapes (`\uD800` not part of a valid pair) are rejected.
 - Sensitive values are excluded or redacted before envelope creation.
 
-The collector-local cold-queue record (`collector/store/envelope.py`) is a
-different, collector-internal format. It is not this contract.
+The collector-local cold-queue record (`collector/store/envelope.py`) uses its
+own format. New records follow the same lowercase canonical UUIDv4 or UUIDv7
+rule for `event_id`.
 
 ## Verification
 
@@ -72,6 +73,17 @@ never repeat a rejected value or a member name, so rejected input cannot leak
 into logs.
 
 ## Compatibility
+
+### Collector cold-queue upgrades
+
+The collector continues to read queued version 1 records in place. Earlier
+versions of the collector always serialized IDs in lowercase canonical form,
+including IDs with other UUID versions or variants. The reader accepts those
+legacy IDs and preserves them across retries and acknowledgements, so the
+stored record still matches its SQLite primary key. The collector can replay
+its existing queue after upgrading or rolling back without a data migration.
+
+### Durable event consumers
 
 Consumers:
 
