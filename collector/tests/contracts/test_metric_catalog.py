@@ -8,9 +8,9 @@ hold the collector to it:
 * every family the collector registers is catalogued with the same type and
   unit, and every catalogued family marked `emitted` is registered (a
   `planned` family must not be registered yet);
-* every point the collector records (driven through the real check, spool,
-  health and scheduler code with an SDK in-memory reader) uses only the
-  labels, values and bounds the catalog allows;
+* every emitted family records a point through the real check, spool, health
+  and scheduler code, and the SDK in-memory reader verifies that the observed
+  labels, values and bounds agree with the catalog;
 * docs/contracts/METRICS.md agrees with the catalog, row by row.
 
 Registration uses the real `collector.__main__._build_checks` with every
@@ -22,10 +22,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock, Mock
 
 import jsonschema
 import pytest
@@ -36,10 +39,23 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.resources import Resource
 
 from collector.__main__ import _build_checks
-from collector.checks import BaseCheck
+from collector.checks import (
+    BaseCheck,
+    host_cpu,
+    host_memory,
+    host_network,
+    host_process,
+    host_service,
+    net_dns,
+    net_icmp,
+    net_latency,
+    net_mtr,
+)
 from collector.checks.host_disk import HostDiskCheck
 from collector.checks.net_http import HttpCheck
 from collector.checks.net_tcp import TcpCheck
+from collector.checks.net_wifi import WifiCheck
+from collector.checks.net_wifi_linux import WifiLink
 from collector.config import CollectorSettings, load_settings
 from collector.health.score import HealthMonitor
 from collector.scheduler import _SchedulerMetrics
@@ -382,6 +398,7 @@ def _feed_counters(harness: Harness) -> None:
     harness.scheduler.record_check("net_tcp", "timeout", 0.5)
     harness.scheduler.record_check("net_tcp", "exception", 0.5)
     harness.scheduler.record_check("net_tcp", "failed", 0.5)
+    harness.scheduler.record_cycle(0.5)
     for name, reasons in (
         ("export_failures", ("spooled", "dropped")),
         ("replay_failures", ("unavailable", "rejected", "error")),
@@ -393,10 +410,60 @@ def _feed_counters(harness: Harness) -> None:
     harness.spool.counters.add("replayed")
 
 
-async def _drive_emission(harness: Harness, tmp_path: Path) -> None:
-    """Run the real checks that can emit without raw sockets or external
-    networks, against a local HTTP and TCP responder, then feed the scheduler,
-    spool and health signals the same way the running collector does."""
+def _fake_network_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provide two successful traces and Wi-Fi readings with a change between them."""
+    for module in (net_icmp, net_latency):
+        monkeypatch.setattr(module, "ping", AsyncMock(return_value=10.0))
+    monkeypatch.setattr(net_dns, "dns_resolve", AsyncMock(return_value=10.0))
+    monkeypatch.setattr(net_mtr, "sys", SimpleNamespace(platform="linux"))
+
+    traces = [
+        net_mtr.Trace(
+            [net_mtr.Hop(1, sent=1, rtts_s=[0.01], addresses={address: 1})], reached=True
+        )
+        for address in ("192.0.2.1", "192.0.2.2")
+    ]
+    monkeypatch.setattr(net_mtr, "run_in_thread", AsyncMock(side_effect=traces))
+
+    links = [
+        WifiLink(
+            connected=True,
+            bssid=bssid,
+            signal_dbm=-55.0,
+            signal_quality_ratio=0.75,
+            rx_bytes_per_second=10_000,
+            tx_bytes_per_second=20_000,
+        )
+        for bssid in ("02:00:00:00:00:01", "02:00:00:00:00:02")
+    ]
+    monkeypatch.setattr(WifiCheck, "_read", AsyncMock(side_effect=links))
+
+
+def _fake_host_sampling(monkeypatch: pytest.MonkeyPatch, harness: Harness) -> None:
+    """Provide deterministic host readings, including two samples for rate calculations."""
+    for module in (host_cpu, host_memory, host_network, host_process, host_service):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+
+    monkeypatch.setattr(host_cpu, "_read_cpu_jiffies", Mock(side_effect=[(20, 100), (30, 120)]))
+    memory = {"MemTotal": 1024, "MemAvailable": 768}
+    monkeypatch.setattr(host_memory, "_read_meminfo", Mock(return_value=memory))
+    monkeypatch.setattr(os, "getloadavg", lambda: (0.25, 0.5, 0.75), raising=False)
+    monkeypatch.setattr(
+        host_network, "_read_interface_counters", Mock(side_effect=[(10, 20), (30, 50)])
+    )
+    for check in harness.checks:
+        if isinstance(check, host_network.HostNetworkCheck):
+            monkeypatch.setattr(check, "_monotonic", Mock(side_effect=[1.0, 2.0]))
+    monkeypatch.setattr(
+        host_process, "_scan_for_process", Mock(return_value=host_process.ProcessScan(True, 0))
+    )
+    monkeypatch.setattr(host_service, "_query_service_state", AsyncMock(return_value="active"))
+
+
+async def _drive_emission(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Drive the collector's normal recording paths with local or synthetic inputs."""
     server = await asyncio.start_server(_answer, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     try:
@@ -406,27 +473,15 @@ async def _drive_emission(harness: Harness, tmp_path: Path) -> None:
     finally:
         server.close()
         await server.wait_closed()
-    _feed_counters(harness)
+    _fake_network_sampling(monkeypatch)
+    _fake_host_sampling(monkeypatch, harness)
     for check in harness.checks:
-        if check.name == "heartbeat":
-            await check.run()
-
-
-# Families whose label contract is exercised by _drive_emission. Every other
-# labelled family is covered only by registration here; its label keys are
-# pinned by its own check test (collector/tests/checks/).
-DRIVEN_FAMILIES = {
-    "sentinel_collector_heartbeat_total",
-    "sentinel_collector_check_runs_total",
-    "sentinel_collector_check_duration_seconds",
-    "sentinel_collector_http_response_seconds",
-    "sentinel_collector_tcp_connect_seconds",
-    "sentinel_collector_host_disk_used_ratio",
-    "sentinel_collector_export_failures_total",
-    "sentinel_collector_spool_replay_failures_total",
-    "sentinel_collector_spool_dropped_total",
-    "sentinel_collector_health_component_score",
-}
+        if check.name in {"net_http", "net_tcp", "host_disk"}:
+            continue  # These checks already ran with local inputs.
+        for _ in range(2):
+            result = await check.run()
+            assert result.ok, f"{check.name}: {result.error}"
+    _feed_counters(harness)
 
 
 def _constraint_problems(
@@ -505,17 +560,18 @@ def _assert_bounded(
         assert len(distinct) <= bound, f"{name}: {len(distinct)} values of {label}, limit {bound}"
 
 
-async def test_recorded_points_match_the_catalog(harness: Harness, tmp_path: Path) -> None:
+async def test_recorded_points_match_the_catalog(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     catalog = load_catalog()
     by_name = catalog_metrics()
     legacy = {alias["name"]: alias for alias in catalog["legacy_aliases"]}
-    await _drive_emission(harness, tmp_path)
+    await _drive_emission(harness, tmp_path, monkeypatch)
     points = harness.points()
 
     observed_families = {name for name, rows in points.items() if rows}
-    assert DRIVEN_FAMILIES <= observed_families, (
-        f"driven families emitted nothing: {sorted(DRIVEN_FAMILIES - observed_families)}"
-    )
+    missing = (emitted_names(catalog) | set(legacy)) - observed_families
+    assert not missing, f"catalogued families emitted nothing: {sorted(missing)}"
 
     problems: list[str] = []
     for name, rows in points.items():
@@ -533,18 +589,23 @@ async def test_recorded_points_match_the_catalog(harness: Harness, tmp_path: Pat
 
 # -------------------------------------------------------- METRICS.md agreement
 
-ROW_RE = re.compile(r"^\| `(sentinel_[a-z0-9_]+)`(?P<planned> \(planned\))? \| (?P<rest>.*)\|$")
+ROW_RE = re.compile(r"^\|\s*`(sentinel_[a-z0-9_]+)`(?P<planned> \(planned\))?\s*(?=\||$)")
 
 
-def metrics_doc_rows() -> dict[str, dict[str, Any]]:
+def metrics_doc_rows(path: Path) -> dict[str, dict[str, Any]]:
     rows: dict[str, dict[str, Any]] = {}
-    for line in METRICS_DOC.read_text(encoding="utf-8").splitlines():
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = line.strip()
         match = ROW_RE.match(line)
         if not match:
             continue
-        cells = [cell.strip() for cell in match.group("rest").split("|")]
-        metric_type, unit, extra_labels, cardinality = cells[0], cells[1], cells[2], cells[3]
-        rows[match.group(1)] = {
+        name = match.group(1)
+        cells = [cell.strip() for cell in line[1:].removesuffix("|").split("|")]
+        location = f"{path.name}:{line_number}: {name}"
+        assert len(cells) == 5, f"{location}: expected 5 columns, got {len(cells)}"
+        assert name not in rows, f"{location}: duplicate metric row"
+        _, metric_type, unit, extra_labels, cardinality = cells
+        rows[name] = {
             "planned": match.group("planned") is not None,
             "type": metric_type,
             "unit": unit.strip("`"),
@@ -553,6 +614,28 @@ def metrics_doc_rows() -> dict[str, dict[str, Any]]:
             "cardinality": cardinality,
         }
     return rows
+
+
+@pytest.mark.parametrize(
+    ("cardinality_columns", "repetitions", "message"),
+    [
+        (" | 1/collector", 2, "duplicate metric row"),
+        (" | 1/collector | unexpected", 1, "expected 5 columns"),
+        ("", 1, "expected 5 columns"),
+    ],
+    ids=["duplicate", "extra-column", "missing-column"],
+)
+def test_metrics_doc_rejects_bad_rows(
+    tmp_path: Path,
+    cardinality_columns: str,
+    repetitions: int,
+    message: str,
+) -> None:
+    doc = tmp_path / "METRICS.md"
+    row = "| `sentinel_collector_heartbeat_total` | counter | `1` | none"
+    doc.write_text(f"{row}{cardinality_columns} |\n" * repetitions, encoding="utf-8")
+    with pytest.raises(AssertionError, match=message):
+        metrics_doc_rows(doc)
 
 
 def _doc_cardinality(text: str) -> int:
@@ -567,7 +650,7 @@ def _doc_cardinality(text: str) -> int:
 def test_metrics_doc_agrees_with_catalog() -> None:
     catalog = load_catalog()
     by_name = catalog_metrics()
-    rows = metrics_doc_rows()
+    rows = metrics_doc_rows(METRICS_DOC)
     assert set(rows) == set(by_name), (
         f"doc-only: {sorted(set(rows) - set(by_name))}; "
         f"catalog-only: {sorted(set(by_name) - set(rows))}"
