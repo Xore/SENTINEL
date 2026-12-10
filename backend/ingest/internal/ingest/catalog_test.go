@@ -1,7 +1,10 @@
 package ingest
 
 import (
+	"bytes"
 	"encoding/json"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,11 +96,6 @@ func catalogRequest(
 	}
 }
 
-// TestCatalogRequiredResourceAttributesMatchIngestEnforcement checks, for every
-// required resource attribute in the catalog, that validateRequest rejects a
-// request without it exactly when the catalog says ingest enforces it. A
-// required attribute the catalog marks ingest_enforced=false is a documented gap
-// and must still be accepted, so the gap cannot close or widen silently.
 func TestCatalogRequiredResourceAttributesMatchIngestEnforcement(t *testing.T) {
 	attributes := loadResourceAttributes(t)
 
@@ -148,5 +146,142 @@ func TestCatalogResourceAttributeValuesMatchIngest(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s=unlisted-value is accepted, but the catalog does not list it", attribute.OTLPKey)
 		}
+	}
+}
+
+func TestEmbeddedCatalog(t *testing.T) {
+	source, err := os.ReadFile("../../../../contracts/metrics/catalog-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(source, catalogJSON) {
+		t.Fatal("embedded catalog differs; run go generate ./internal/ingest")
+	}
+}
+
+func TestResourceValidationPrecedesRegistryAndSink(t *testing.T) {
+	for name, attr := range map[string]*commonpb.KeyValue{
+		"forbidden": stringAttribute("host", "secret"),
+		"unknown":   stringAttribute("client_tag", "random"),
+		"duplicate": stringAttribute("collector_id", "node-1"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := request("site-a", "node-1", "sentinel-collector")
+			res := req.ResourceMetrics[0].Resource
+			res.Attributes = append(res.Attributes, attr)
+			registry, sink := &recordingRegistry{}, &recordingSink{}
+			service, _ := NewService(sink, registry)
+			_, err := service.Export(collectorContext(t, "site-a", "node-1"), req)
+			if status.Code(err) != codes.InvalidArgument || registry.calls != 0 || sink.calls != 0 {
+				t.Fatalf("code=%v registry=%d sink=%d", status.Code(err), registry.calls, sink.calls)
+			}
+		})
+	}
+}
+
+func TestCollectorVersion(t *testing.T) {
+	attributes := loadResourceAttributes(t)
+	for _, v := range []string{"", "dev", "01.0.0", "1.2.3-01", "1.0.0 garbage"} {
+		if validateRequest(catalogRequest(t, attributes, "", map[string]string{"service.version": v}), catalogIdentity) == nil {
+			t.Errorf("accepted version %q", v)
+		}
+	}
+	for _, v := range []string{"1.0.0", "2.0.0-dev", "1.2.3-rc.1+build.03"} {
+		if err := validateRequest(catalogRequest(t, attributes, "", map[string]string{"service.version": v}), catalogIdentity); err != nil {
+			t.Errorf("version %q: %v", v, err)
+		}
+	}
+}
+
+func TestMetricLabelPolicy(t *testing.T) {
+	check := stringAttribute("check", "heartbeat")
+	outcome := stringAttribute("outcome", "ok")
+	reason := stringAttribute("reason", "spooled")
+	for _, tt := range []struct {
+		name, family string
+		attrs        []*commonpb.KeyValue
+		valid        bool
+	}{
+		{"valid", "check_runs_total", []*commonpb.KeyValue{check, outcome}, true},
+		{"forbidden", "heartbeat_total", []*commonpb.KeyValue{stringAttribute("request_id", "secret")}, false},
+		{"unexpected", "heartbeat_total", []*commonpb.KeyValue{check}, false},
+		{"unknown family", "not_in_catalog", nil, false},
+		{"missing", "check_runs_total", []*commonpb.KeyValue{outcome}, false},
+		{"duplicate", "check_runs_total", []*commonpb.KeyValue{check, check, outcome}, false},
+		{"enum", "check_runs_total", []*commonpb.KeyValue{check, stringAttribute("outcome", "error text")}, false},
+		{"family enum", "export_failures_total", []*commonpb.KeyValue{reason}, true},
+		{"other family enum", "spool_dropped_total", []*commonpb.KeyValue{reason}, false},
+		{"identifier", "icmp_rtt_seconds", []*commonpb.KeyValue{stringAttribute("target_id", "https://host")}, false},
+		{"wrong type", "icmp_rtt_seconds", []*commonpb.KeyValue{{Key: "target_id", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 2}}}}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			metric := &metricspb.Metric{Name: "sentinel_collector_" + tt.family, Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{DataPoints: []*metricspb.NumberDataPoint{{Attributes: tt.attrs}}}}}
+			if err := metricCatalog.validateMetric(metric, make(batchCounts)); (err == nil) != tt.valid {
+				t.Fatalf("valid=%t error=%v", tt.valid, err)
+			}
+		})
+	}
+}
+
+func TestRepeatedMetricMessagesShareValueBudget(t *testing.T) {
+	req := request("site-a", "node-1", "sentinel-collector")
+	add := func(iface string) {
+		point := &metricspb.NumberDataPoint{Attributes: []*commonpb.KeyValue{stringAttribute("interface", iface)}}
+		metric := &metricspb.Metric{Name: "sentinel_collector_wifi_connected", Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: []*metricspb.NumberDataPoint{point}}}}
+		res := req.ResourceMetrics[0]
+		res.ScopeMetrics = append(res.ScopeMetrics, &metricspb.ScopeMetrics{Metrics: []*metricspb.Metric{metric}})
+	}
+	add("wlan0")
+	add("wlan0")
+	if err := validateRequest(req, catalogIdentity); err != nil {
+		t.Fatal(err)
+	}
+	add("wlan1")
+	if validateRequest(req, catalogIdentity) == nil {
+		t.Fatal("accepted a second interface for a single-interface metric")
+	}
+}
+
+func TestAllOTLPPointTypesRejectForbiddenAttributes(t *testing.T) {
+	attrs := []*commonpb.KeyValue{stringAttribute("ssid", "sensitive")}
+	number := &metricspb.NumberDataPoint{Attributes: attrs}
+	metrics := []*metricspb.Metric{
+		{Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: []*metricspb.NumberDataPoint{number}}}},
+		{Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{DataPoints: []*metricspb.NumberDataPoint{number}}}},
+		{Data: &metricspb.Metric_Histogram{Histogram: &metricspb.Histogram{DataPoints: []*metricspb.HistogramDataPoint{{Attributes: attrs}}}}},
+		{Data: &metricspb.Metric_ExponentialHistogram{ExponentialHistogram: &metricspb.ExponentialHistogram{DataPoints: []*metricspb.ExponentialHistogramDataPoint{{Attributes: attrs}}}}},
+		{Data: &metricspb.Metric_Summary{Summary: &metricspb.Summary{DataPoints: []*metricspb.SummaryDataPoint{{Attributes: attrs}}}}},
+	}
+	for _, m := range metrics {
+		m.Name = "sentinel_collector_heartbeat_total"
+		if metricCatalog.validateMetric(m, make(batchCounts)) == nil {
+			t.Errorf("accepted forbidden attributes on %T", m.Data)
+		}
+	}
+}
+
+func TestLegacyAliasAndNestedAttributes(t *testing.T) {
+	point := &metricspb.NumberDataPoint{}
+	metric := &metricspb.Metric{Name: "collector_heartbeat_total", Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{DataPoints: []*metricspb.NumberDataPoint{point}}}}
+	scope := &metricspb.ScopeMetrics{Metrics: []*metricspb.Metric{metric}}
+	req := request("site-a", "node-1", "analyselaptop-collector")
+	req.ResourceMetrics[0].ScopeMetrics = []*metricspb.ScopeMetrics{scope}
+	if err := validateRequest(req, catalogIdentity); err != nil {
+		t.Fatal(err)
+	}
+	attrs := []*commonpb.KeyValue{stringAttribute("user_id", "private")}
+	scope.Scope = &commonpb.InstrumentationScope{Attributes: attrs}
+	if validateRequest(req, catalogIdentity) == nil {
+		t.Fatal("accepted scope attributes")
+	}
+	scope.Scope = nil
+	metric.Metadata = attrs
+	if validateRequest(req, catalogIdentity) == nil {
+		t.Fatal("accepted metric metadata attributes")
+	}
+	metric.Metadata = nil
+	point.Exemplars = []*metricspb.Exemplar{{FilteredAttributes: attrs}}
+	if validateRequest(req, catalogIdentity) == nil {
+		t.Fatal("accepted exemplar filtered attributes")
 	}
 }

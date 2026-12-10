@@ -48,7 +48,8 @@ def build_meter_provider(
         # Outermost: every batch is recorded locally whatever its delivery fate.
         exporter = HotBufferExporter(exporter, hot)
     reader = PeriodicExportingMetricReader(exporter)
-    resource = Resource.create(
+    # Keep SDK defaults and OTEL_RESOURCE_ATTRIBUTES outside the metric catalog.
+    resource = Resource(
         {
             # Dotted "service.name"/"service.version" are standard OTel
             # semantic-convention resource attributes with dedicated

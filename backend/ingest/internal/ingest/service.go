@@ -10,7 +10,7 @@ import (
 
 	"github.com/Xore/analyseLaptop/backend/ingest/internal/identity"
 	collectormetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
-	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
@@ -101,40 +101,30 @@ func validateRequest(
 	if req == nil || len(req.ResourceMetrics) == 0 {
 		return errors.New("at least one ResourceMetrics message is required")
 	}
+	counts := make(batchCounts)
 	for index, resourceMetrics := range req.ResourceMetrics {
 		if resourceMetrics == nil || resourceMetrics.Resource == nil {
 			return fmt.Errorf("resource_metrics[%d] is missing its resource", index)
 		}
-		attributes := stringAttributes(resourceMetrics.Resource.Attributes)
-		if err := identity.MatchesAttributes(
-			id,
-			attributes[attributeSiteID],
-			attributes[attributeCollectorID],
-		); err != nil {
+		attributes, err := metricCatalog.resourceValues(resourceMetrics.Resource.Attributes)
+		if err != nil {
 			return fmt.Errorf("resource_metrics[%d]: %w", index, err)
 		}
-		if attributes[attributeServiceName] != "sentinel-collector" &&
-			attributes[attributeServiceName] != "analyselaptop-collector" {
-			return fmt.Errorf(
-				"resource_metrics[%d]: service.name must identify the SENTINEL collector",
-				index,
-			)
+		if err := identity.MatchesAttributes(id, attributes[attributeSiteID], attributes[attributeCollectorID]); err != nil {
+			return fmt.Errorf("resource_metrics[%d]: %w", index, err)
+		}
+		for _, scope := range resourceMetrics.ScopeMetrics {
+			if len(scope.GetScope().GetAttributes()) != 0 {
+				return errors.New("instrumentation scope attributes are outside the metric catalog")
+			}
+			for _, metric := range scope.GetMetrics() {
+				if err := metricCatalog.validateMetric(metric, counts); err != nil {
+					return fmt.Errorf("resource_metrics[%d]: %w", index, err)
+				}
+			}
 		}
 	}
 	return nil
-}
-
-func stringAttributes(values []*commonpb.KeyValue) map[string]string {
-	result := make(map[string]string, len(values))
-	for _, value := range values {
-		if value == nil || value.Value == nil {
-			continue
-		}
-		if stringValue, ok := value.Value.Value.(*commonpb.AnyValue_StringValue); ok {
-			result[value.Key] = stringValue.StringValue
-		}
-	}
-	return result
 }
 
 // PeerContextForTest returns a context containing a TLS client certificate.
