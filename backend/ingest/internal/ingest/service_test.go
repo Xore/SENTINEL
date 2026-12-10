@@ -156,6 +156,7 @@ func request(siteID, collectorID, serviceName string) *collectormetricspb.Export
 				stringAttribute(attributeSiteID, siteID),
 				stringAttribute(attributeCollectorID, collectorID),
 				stringAttribute(attributeServiceName, serviceName),
+				stringAttribute("service.version", "2.0.0-dev"),
 			}},
 		}},
 	}

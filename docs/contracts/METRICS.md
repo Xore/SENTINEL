@@ -35,11 +35,12 @@ resource promotion, so the table gives both the OTLP key and the metric label.
 | `site_id` | `site_id` | ADR 0009 identifier, certificate-bound | yes |
 | `collector_id` | `collector_id` | ADR 0009 identifier, certificate-bound | yes |
 | `service.name` | `service_name` | `sentinel-collector` (ingest also accepts the legacy `analyselaptop-collector`) | yes |
-| `service.version` | `service_version` | released collector semantic version | **no**: a missing version is accepted today (follow-up) |
+| `service.version` | `service_version` | released collector semantic version | yes |
 
 Ingest requires `site_id` and `collector_id` to match the client certificate.
 It requires `service.name` to be `sentinel-collector` or the legacy
-`analyselaptop-collector`. The `service.version` attribute is currently optional.
+`analyselaptop-collector`. Both service names follow the same validation rules. The catalog
+requires a semantic version in `service.version`, including for prereleases.
 
 ## Label policy
 
@@ -387,8 +388,18 @@ is tested against the catalog.
   check their names, types and units against it, check the labels, bounded
   values and per-family limits of the points it records, and check this
   document's tables row by row against it.
-- Ingest's identity-label check is tested against the catalog's resource
-  attributes (`backend/ingest`). Ingest does **not** yet reject forbidden or
-  unbounded attributes, and does not require `service.version`; both are
-  follow-ups, not current guarantees.
+- Ingest rejects the entire export with gRPC `InvalidArgument` before updating
+  last-seen or forwarding to storage when a resource attribute or point label
+  violates the catalog. Only the four resource keys above are accepted.
+  Deploy collectors that emit this exact resource before upgrading ingest,
+  and drain older spooled exports first. SDK-added and environment-derived
+  resource attributes in older payloads will cause the export to be rejected.
+- Ingest checks every point against its metric family, including required
+  labels, enumerations, identifier patterns and distinct-value/series limits
+  across one export from a collector. Counts reset for each export.
+  Instrumentation scope attributes, metric metadata attributes and exemplar
+  filtered attributes have no catalog entries and are rejected.
+- Ingest embeds a copy of the catalog for standalone builds. After editing
+  the canonical JSON, run `go generate ./internal/ingest` in `backend/ingest`.
+  The Go contract tests compare the two files byte for byte.
 - A compatibility test queries VictoriaMetrics after an OTLP fixture export.

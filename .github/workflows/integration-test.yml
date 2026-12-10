@@ -573,6 +573,7 @@ jobs:
                       resource=Resource(
                           attributes=[
                               attr("service.name", "sentinel-collector"),
+                              attr("service.version", "2.0.0-dev"),
                               attr("site_id", "site-a"),
                               attr("collector_id", "dev-node-1"),
                           ]

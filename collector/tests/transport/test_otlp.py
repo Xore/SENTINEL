@@ -31,10 +31,12 @@ def test_build_meter_provider_returns_meter_provider(otlp_settings):
         shutdown_meter_provider(provider)
 
 
-def test_resource_carries_collector_and_site_id(otlp_settings):
+def test_resource_carries_collector_and_site_id(otlp_settings, monkeypatch):
+    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "request_id=random")
     provider = build_meter_provider(otlp_settings)
     try:
         attrs = provider._sdk_config.resource.attributes
+        assert set(attrs) == {"collector_id", "site_id", "service.name", "service.version"}
         assert attrs["collector_id"] == "node-1"
         assert attrs["site_id"] == "site-a"
     finally:

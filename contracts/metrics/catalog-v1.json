@@ -38,8 +38,9 @@
       "otlp_key": "service.version",
       "metric_label": "service_version",
       "required": true,
-      "ingest_enforced": false,
-      "description": "Released collector semantic version. Set by every collector; ingest does not yet reject a request without it (see the follow-up in the PR description)."
+      "ingest_enforced": true,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$",
+      "description": "Released collector semantic version, including prerelease and build identifiers."
     }
   ],
   "label_definitions": {
