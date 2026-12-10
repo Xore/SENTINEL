@@ -4,9 +4,9 @@ updates:
 
   # ───────────────────────────────────────────────────────────────────────────
   # pip — collector/requirements.txt + requirements-dev.txt
-  # The only active Python stack. Grouped to produce a single PR per week.
-  # Major bumps are left open for manual review (they often need compatibility
-  # fixes — e.g. pytest-asyncio requires manual version alignment with pytest).
+  # Group scheduled patch and minor updates into one weekly PR.
+  # The semver-major ignore applies to version updates. Security updates can
+  # still propose major bumps, which require manual review.
   # ───────────────────────────────────────────────────────────────────────────
   - package-ecosystem: pip
     directory: /collector
@@ -28,6 +28,37 @@ updates:
           - minor
           - patch
       pip-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # pip — deploy/hub/stub-pki/requirements.txt
+  # Keep the hub stub's updates independent of the collector's.
+  # ───────────────────────────────────────────────────────────────────────────
+  - package-ecosystem: pip
+    directory: /deploy/hub/stub-pki
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - python
+    commit-message:
+      prefix: "deps(pip)"
+    groups:
+      stub-pki-patch-minor:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+      stub-pki-security:
         applies-to: security-updates
         patterns:
           - "*"

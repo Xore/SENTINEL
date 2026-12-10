@@ -14,6 +14,18 @@ All workflows use least-privilege `contents: read` unless a documented write is
 required. Pull-request workflows do not execute untrusted repository code with
 write-capable tokens or deployment secrets.
 
+## Python dependency updates
+
+Dependabot groups scheduled pip patch and minor updates separately for
+`collector/` and `deploy/hub/stub-pki/`. Security updates run outside the weekly
+schedule and can propose a major upgrade. Review major upgrades manually for
+compatibility before merging.
+
+If Aikido or a Dependabot alert identifies a vulnerability and Dependabot
+cannot open a usable PR, update the affected pins in a manual PR and link the
+advisory. Run the collector checks for collector changes and the integration
+workflow for stub-pki changes.
+
 ## Planned gated delivery
 
 Multi-architecture ingest builds, SBOM generation, vulnerability scanning, and
