@@ -229,3 +229,72 @@ func equalStrings(a, b []string) bool {
 	}
 	return true
 }
+
+// TestTypedPayloadContracts exercises the same payload cases and archived
+// producer envelopes as the Python suite. Resolve the identifier schema locally.
+func TestTypedPayloadContracts(t *testing.T) {
+	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
+	identifiers, err := jsonschema.UnmarshalJSON(bytes.NewReader(readFixture(t,
+		"../../../../contracts/identifiers-v1.schema.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := compiler.AddResource("https://sentinel.local/schemas/identifiers-v1.json", identifiers); err != nil {
+		t.Fatal(err)
+	}
+
+	var cases map[string]struct {
+		Valid   []json.RawMessage `json:"valid"`
+		Invalid []json.RawMessage `json:"invalid"`
+	}
+	if err := json.Unmarshal(readFixture(t, contractDir+"/fixtures/event-payloads-v1.json"), &cases); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(contractDir, "event-payloads", "v1")
+	paths, err := filepath.Glob(filepath.Join(directory, "*.schema.json"))
+	if err != nil || len(paths) == 0 || len(paths) != len(cases) {
+		t.Fatalf("payload schemas: %d files, %d fixture groups, glob error %v", len(paths), len(cases), err)
+	}
+	schemas := make(map[string]*jsonschema.Schema)
+	for _, path := range paths {
+		name := strings.TrimSuffix(filepath.Base(path), ".schema.json")
+		examples := cases[name]
+		if len(examples.Valid) == 0 || len(examples.Invalid) == 0 {
+			t.Fatalf("%s: expected both valid and invalid payload fixtures", name)
+		}
+		schema, err := compiler.Compile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		schemas[name] = schema
+		t.Run(name, func(t *testing.T) {
+			for i, data := range examples.Valid {
+				if err := schemaVerdict(t, schema, data); err != nil {
+					t.Fatalf("valid[%d]: %v", i, err)
+				}
+			}
+			for i, data := range examples.Invalid {
+				if schemaVerdict(t, schema, data) == nil {
+					t.Errorf("accepted invalid[%d]", i)
+				}
+			}
+		})
+	}
+	for _, name := range fixtureNames(t, "valid") {
+		var event struct {
+			EventType string          `json:"event_type"`
+			Payload   json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(readFixture(t, filepath.Join(fixtureDir, "valid", name)), &event); err != nil {
+			t.Fatal(err)
+		}
+		schema := schemas[event.EventType]
+		if schema == nil {
+			t.Fatalf("%s: missing payload schema for %s", name, event.EventType)
+		}
+		if err := schemaVerdict(t, schema, event.Payload); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

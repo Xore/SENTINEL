@@ -36,7 +36,7 @@ rules the schema cannot express, and both implementations enforce them.
   The maximum payload nesting depth is 64. The payload object counts as depth 1.
   Each nested object or array adds one level, including empty containers.
   Scalar values add no level.
-  Per-type payload schemas are not defined yet.
+  See the v1 payload registry below.
 - `content_sha256` is the lowercase hex SHA-256 of the RFC 8785 (JCS) canonical
   form of `payload`. Canonicalization:
   - object members are sorted by UTF-16 code units;
@@ -51,6 +51,42 @@ The collector-local cold-queue record (`collector/store/envelope.py`) uses its
 own format. New records follow the same lowercase canonical UUIDv4 or UUIDv7
 rule for `event_id`.
 
+## V1 payload registry
+
+After validating the envelope, select the schema by its exact registered
+`(schema_version, event_type)` pair and validate the **payload object**.
+Each entry below is for version 1. Unknown types go to quarantine. Resolve
+the identifier schema URI locally from `contracts/identifiers-v1.schema.json`.
+The registry defines the payloads for producer and ingest integration in
+issues #220 and #221. The existing envelope codecs continue to validate the
+envelope and its canonical payload hash independently.
+
+| Event type and payload schema | Meaning and fields |
+|---|---|
+| [`anomaly.detected`](event-payloads/v1/anomaly.detected.schema.json) | Detection. The optional anomaly record ID is distinct from the envelope event ID. The optional metric name, signed integer delta and integer score match the original producer fixture. |
+| [`rca.result`](event-payloads/v1/rca.result.schema.json) | RCA result. When supplied, `rca_id` identifies the result and `anomaly_id` identifies a related anomaly. The original fixture predates both fields. |
+| [`alert.changed`](event-payloads/v1/alert.changed.schema.json) | Alert lifecycle change. Carry the alert instance ID and resulting state. Severity, when present, uses the alert operations vocabulary. |
+| [`federation.heartbeat`](event-payloads/v1/federation.heartbeat.schema.json) | Site liveness (ADR 0003). Site identity and timestamps are in the envelope, so an empty payload is valid. |
+| [`model.round.started`](event-payloads/v1/model.round.started.schema.json) | The aggregator announces a round. |
+| [`model.round.update`](event-payloads/v1/model.round.update.schema.json) | A site reports an update for a round. |
+| [`model.round.completed`](event-payloads/v1/model.round.completed.schema.json) | The aggregator reports a completed round. |
+| [`audit.exported`](event-payloads/v1/audit.exported.schema.json) | One exported audit record, identified by its operational audit row ID. |
+
+The three model-round messages share an opaque, nonempty string `round_id`
+and optional model artifact ID and version. These schemas describe event
+metadata. The federated-learning protocol still needs to specify signed round
+metadata, replay checks and the tensor encoding (ADR 0004 and issue #106).
+Schema acceptance alone supplies no authentication or authorization to train
+or promote a model. The projection of audit details beyond the record ID
+and encoding of fractional RCA scores in integer-only payloads remain open.
+
+All payload objects permit additive members. New v1 fields must be optional
+and preserve previously valid payloads. Existing fields keep their meaning,
+units, type and requiredness. A breaking change requires a new registered
+event type or major schema version. The original valid v1 fixtures are
+compatible with the registry. Adding these schema files requires no queue
+migration and changes no serialized envelope bytes.
+
 ## Verification
 
 The shared fixtures under `fixtures/event-envelope/` are the compatibility
@@ -63,6 +99,10 @@ evidence. `manifest.json` gives the expected error field for each invalid file.
 - `invalid-decoder/`: accepted by the schema, rejected by both implementations.
   Each file breaks one rule the schema cannot express, such as the checksum,
   duplicate members, number rules or lone surrogates.
+
+Both languages also run the valid and invalid payload cases in
+`fixtures/event-payloads-v1.json` against every registered payload schema,
+and validate the payloads in the existing valid envelope fixtures.
 
 The Python side is `collector/events/envelope.py`, tested in
 `collector/tests/events/`. The Go side is `backend/ingest/internal/envelope`,

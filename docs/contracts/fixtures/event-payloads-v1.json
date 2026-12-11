@@ -1,0 +1,143 @@
+{
+  "anomaly.detected": {
+    "valid": [
+      {
+        "anomaly_id": "0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c",
+        "metric": "latency_ms",
+        "score": 87,
+        "delta": -42,
+        "extra": true
+      }
+    ],
+    "invalid": [
+      {
+        "anomaly_id": "invalid"
+      },
+      {
+        "score": "87"
+      }
+    ]
+  },
+  "rca.result": {
+    "valid": [
+      {
+        "rca_id": "0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c",
+        "extra": true
+      }
+    ],
+    "invalid": [
+      {
+        "rca_id": "invalid"
+      },
+      {
+        "anomaly_id": 42
+      }
+    ]
+  },
+  "federation.heartbeat": {
+    "valid": [
+      {},
+      {
+        "extra": true
+      }
+    ],
+    "invalid": [
+      [],
+      null
+    ]
+  },
+  "alert.changed": {
+    "valid": [
+      {
+        "alert_id": "0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c",
+        "state": "active",
+        "severity": "critical",
+        "extra": true
+      }
+    ],
+    "invalid": [
+      {
+        "alert_id": "0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c"
+      },
+      {
+        "alert_id": "0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c",
+        "state": "unknown"
+      },
+      {
+        "alert_id": "invalid",
+        "state": "silenced"
+      }
+    ]
+  },
+  "audit.exported": {
+    "valid": [
+      {
+        "audit_id": "0190d6a4-3c1e-7b2a-9f00-5d6e7f8a9b0c",
+        "extra": true
+      }
+    ],
+    "invalid": [
+      {},
+      {
+        "audit_id": "invalid"
+      }
+    ]
+  },
+  "model.round.started": {
+    "valid": [
+      {
+        "round_id": "round-1",
+        "model_version": "v003",
+        "extra": true
+      }
+    ],
+    "invalid": [
+      {},
+      {
+        "round_id": ""
+      },
+      {
+        "round_id": "round-1",
+        "model_version": "3"
+      }
+    ]
+  },
+  "model.round.update": {
+    "valid": [
+      {
+        "round_id": "round-1",
+        "model_version": "v003",
+        "extra": true
+      }
+    ],
+    "invalid": [
+      {},
+      {
+        "round_id": ""
+      },
+      {
+        "round_id": "round-1",
+        "model_version": "3"
+      }
+    ]
+  },
+  "model.round.completed": {
+    "valid": [
+      {
+        "round_id": "round-1",
+        "model_version": "v003",
+        "extra": true
+      }
+    ],
+    "invalid": [
+      {},
+      {
+        "round_id": ""
+      },
+      {
+        "round_id": "round-1",
+        "model_version": "3"
+      }
+    ]
+  }
+}

@@ -29,6 +29,7 @@ from typing import Any
 
 import jsonschema
 import pytest
+from referencing import Registry, Resource
 
 from collector.events import EventEnvelope, EventEnvelopeError, Producer, canonical_json
 
@@ -350,6 +351,33 @@ def test_schema_is_draft_2020_12_and_matches_the_version_constant() -> None:
     schema = _load_schema()
     jsonschema.Draft202012Validator.check_schema(schema)
     assert schema["properties"]["schema_version"] == {"type": "integer", "const": 1}
+
+
+def test_typed_payload_contracts() -> None:
+    directory = CONTRACTS / "event-payloads" / "v1"
+    cases = json.loads((CONTRACTS / "fixtures" / "event-payloads-v1.json").read_bytes())
+    identifiers = json.loads((REPO_ROOT / "contracts" / "identifiers-v1.schema.json").read_bytes())
+    registry = Registry().with_resource(identifiers["$id"], Resource.from_contents(identifiers))
+    assert {path.name for path in directory.glob("*.json")} == {
+        f"{name}.schema.json" for name in cases
+    }
+    validators = {}
+    for name, examples in cases.items():
+        schema = json.loads((directory / f"{name}.schema.json").read_bytes())
+        jsonschema.Draft202012Validator.check_schema(schema)
+        validator = jsonschema.Draft202012Validator(
+            schema, registry=registry, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
+        )
+        validators[name] = validator
+        assert examples["valid"] and examples["invalid"]
+        for payload in examples["valid"]:
+            validator.validate(payload)
+        for payload in examples["invalid"]:
+            assert not validator.is_valid(payload), (name, payload)
+
+    for path in (FIXTURE_ROOT / "valid").glob("*.json"):
+        envelope = json.loads(path.read_bytes())
+        validators[envelope["event_type"]].validate(envelope["payload"])
 
 
 if __name__ == "__main__":
