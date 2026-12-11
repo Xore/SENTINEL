@@ -24,7 +24,14 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -611,6 +618,7 @@ class CollectorSettings(BaseSettings):
     latency: LatencyConfig = LatencyConfig()
     host: HostConfig = HostConfig()
     spool: SpoolConfig = SpoolConfig()
+    events_enabled: bool = False
     hot: HotBufferConfig = HotBufferConfig()
     log_level: str = "INFO"
     data_dir: str = "/var/lib/analyselaptop/data"
@@ -641,6 +649,19 @@ class CollectorSettings(BaseSettings):
     def spool_path(self) -> str:
         """Where the durable export spool lives on disk."""
         return self.spool.path or os.path.join(self.data_dir, "spool", "metrics.sqlite3")
+
+    def event_spool_path(self) -> str:
+        return os.path.join(self.data_dir, "spool", "events.sqlite3")
+
+    @model_validator(mode="after")
+    def _validate_spool_paths(self) -> CollectorSettings:
+        if (
+            self.events_enabled
+            and Path(self.event_spool_path()).resolve() == Path(self.spool_path()).resolve()
+        ):
+            # A top-level Pydantic error can include the enrollment input.
+            raise ConfigError("event and metric spool paths must differ")
+        return self
 
     @field_validator("collector_id", "site_id")
     @classmethod

@@ -470,12 +470,16 @@ class GrpcSender:
         self._channel.close()
 
 
-def open_spool_queue(path: str, *, max_bytes: int, max_records: int) -> SqliteQueue:
+def open_spool_queue(
+    path: str, *, max_bytes: int, max_records: int, preserve_pending: bool = False
+) -> SqliteQueue:
     """Open (creating if needed) the on-disk spool. Blocking."""
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, mode=0o700, exist_ok=True)
-    return SqliteQueue(path, max_bytes=max_bytes, max_records=max_records)
+    return SqliteQueue(
+        path, max_bytes=max_bytes, max_records=max_records, preserve_pending=preserve_pending
+    )
 
 
 __all__ = [

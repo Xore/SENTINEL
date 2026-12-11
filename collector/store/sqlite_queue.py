@@ -86,6 +86,7 @@ class SqliteQueue:  # pylint: disable=too-many-instance-attributes
         busy_timeout_ms: int = DEFAULT_BUSY_TIMEOUT_MS,
         max_quarantine_records: int = DEFAULT_MAX_QUARANTINE_RECORDS,
         max_quarantine_bytes: int = DEFAULT_MAX_QUARANTINE_BYTES,
+        preserve_pending: bool = False,
     ) -> None:
         self._max_records = _validate_positive_int(max_records, "max_records")
         self._max_bytes = _validate_positive_int(max_bytes, "max_bytes")
@@ -96,6 +97,7 @@ class SqliteQueue:  # pylint: disable=too-many-instance-attributes
             max_quarantine_bytes, "max_quarantine_bytes"
         )
         _validate_positive_int(busy_timeout_ms, "busy_timeout_ms")
+        self._preserve_pending = preserve_pending
 
         self._lock = threading.Lock()
         # Process-lifetime totals for telemetry (counters reset on restart,
@@ -111,7 +113,9 @@ class SqliteQueue:  # pylint: disable=too-many-instance-attributes
         # as an exact positive int above, not caller-controlled SQL.
         self._conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
         self._conn.execute("PRAGMA journal_mode = WAL")
-        self._conn.execute("PRAGMA synchronous = NORMAL")
+        # Durable events need a synced WAL commit before publication returns.
+        durability = "FULL" if preserve_pending else "NORMAL"
+        self._conn.execute(f"PRAGMA synchronous = {durability}")
         self._init_schema()
 
     # ------------------------------------------------------------------ setup
@@ -220,13 +224,7 @@ class SqliteQueue:  # pylint: disable=too-many-instance-attributes
     def _make_room(
         self, extra_bytes: int, extra_records: int, *, exclude_event_id: str | None = None
     ) -> None:
-        """Evict oldest-first until `extra_bytes`/`extra_records` more fit.
-
-        Both callers first prove the record fits in an otherwise-empty queue,
-        so the loop always terminates within the caps; the `QueueCapacityError`
-        below is the guard for a future caller that skips that check rather
-        than a path any current one can reach.
-        """
+        """Evict oldest-first or reject the write when preserving pending records."""
         while True:
             count, total_bytes = self._queue_totals()
             if (
@@ -234,7 +232,7 @@ class SqliteQueue:  # pylint: disable=too-many-instance-attributes
                 and total_bytes + extra_bytes <= self._max_bytes
             ):
                 return
-            if not self._delete_oldest(exclude_event_id=exclude_event_id):
+            if self._preserve_pending or not self._delete_oldest(exclude_event_id=exclude_event_id):
                 raise QueueCapacityError(
                     f"cannot free {extra_bytes} bytes / {extra_records} record(s) "
                     f"within max_bytes={self._max_bytes}, max_records={self._max_records}"
@@ -325,9 +323,8 @@ class SqliteQueue:  # pylint: disable=too-many-instance-attributes
         would be exceeded. A no-op if `envelope.event_id` is already queued
         (duplicate idempotency).
 
-        Raises `QueueCapacityError` if the record could not fit even in an
-        empty queue — the caps are hard, so an oversize record is rejected
-        rather than accepted over `max_bytes`.
+        Raises `QueueCapacityError` if the record cannot fit in an empty queue
+        or if inserting it would evict records in `preserve_pending` mode.
         """
         blob = envelope.to_bytes()
         size = len(blob)
@@ -388,8 +385,8 @@ class SqliteQueue:  # pylint: disable=too-many-instance-attributes
 
         An increment can grow the serialized blob (`attempt_count` 9→10 adds a
         byte). Room is made the same oldest-first way `enqueue` makes it;
-        `QueueCapacityError` is raised, leaving the row untouched, only if the
-        updated record alone would exceed `max_bytes`.
+        `QueueCapacityError` is raised, leaving the row untouched, if the
+        updated record cannot fit under the queue's capacity and eviction policy.
         """
         with self._lock, self._write_transaction():
             row = self._conn.execute(

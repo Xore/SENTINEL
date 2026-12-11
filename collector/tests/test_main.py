@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -24,7 +25,10 @@ from collector.checks.net_mtr import MtrCheck
 from collector.checks.net_tcp import TcpCheck
 from collector.checks.net_wifi import WifiCheck
 from collector.config import load_settings
+from collector.events.envelope import EventEnvelope
 from collector.pki.enroll import CERT_FILENAME
+from collector.store.sqlite_queue import SqliteQueue
+from collector.transport.events import EventExport
 
 
 @pytest.fixture(autouse=True)
@@ -106,11 +110,13 @@ class _FakeMeterProvider:
         self.meter = _FakeMeter()
 
 
-async def test_wires_up_and_emits_heartbeat(monkeypatch, enrolled_pki_dir, capsys):
+@pytest.mark.parametrize("events_enabled", [False, True])
+async def test_wires_up_and_emits_heartbeat(monkeypatch, enrolled_pki_dir, capsys, events_enabled):
     monkeypatch.setenv("COLLECTOR_ID", "node-1")
     monkeypatch.setenv("SITE_ID", "site-a")
     monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
     monkeypatch.setenv("BACKEND__URL", "https://localhost:4317")
+    monkeypatch.setenv("EVENTS_ENABLED", str(events_enabled))
     monkeypatch.setattr(main_module, "HEARTBEAT_INTERVAL_S", 0.01)
 
     # build_meter_provider/shutdown_meter_provider belong to transport/otlp.py,
@@ -128,6 +134,14 @@ async def test_wires_up_and_emits_heartbeat(monkeypatch, enrolled_pki_dir, capsy
     )
     monkeypatch.setattr(main_module, "get_meter", lambda provider: provider.meter)
     monkeypatch.setattr(main_module, "shutdown_meter_provider", shutdown_calls.append)
+
+    event_replayers = []
+
+    async def wait_for_shutdown(self, *, stop_event):
+        event_replayers.append(self)
+        await stop_event.wait()
+
+    monkeypatch.setattr(EventExport, "run", wait_for_shutdown)
 
     stop_event = asyncio.Event()
 
@@ -153,6 +167,13 @@ async def test_wires_up_and_emits_heartbeat(monkeypatch, enrolled_pki_dir, capsy
     assert shutdown_calls == [fake_provider]
     assert "spool.opened" in out
     assert "sentinel_collector_spool_records" in fake_provider.meter.observables
+    event_path = load_settings().event_spool_path()
+    assert await asyncio.to_thread(Path(event_path).is_file) is events_enabled
+    assert len(event_replayers) == int(events_enabled)
+    if events_enabled:
+        with SqliteQueue(event_path, preserve_pending=True) as queue:
+            record = queue.peek(1)[0]
+        assert EventEnvelope.from_json_bytes(record.payload).event_type == "federation.heartbeat"
     # Canonical name (docs/contracts/METRICS.md) and the temporary Phase 1
     # compatibility alias must both increment on every heartbeat cycle.
     assert fake_provider.meter.counters["sentinel_collector_heartbeat_total"].value >= 1

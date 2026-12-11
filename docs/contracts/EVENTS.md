@@ -51,6 +51,39 @@ The collector-local cold-queue record (`collector/store/envelope.py`) uses its
 own format. New records follow the same lowercase canonical UUIDv4 or UUIDv7
 rule for `event_id`.
 
+## Collector delivery over OTLP Logs
+
+The collector initially produces `federation.heartbeat` with an empty v1
+payload when its scheduler heartbeat runs. The local queue is the first site
+ingestion point, so `observed_at` records the collector's initial observation.
+`collector_id` identifies the heartbeat source and `site_id` identifies its
+site. Ingest derives tenant identity from enrollment. The site analysis service
+owns anomaly decisions and produces `anomaly.detected` once detectors are
+available. [Service boundaries](SERVICE-BOUNDARIES.md)
+
+The collector sends one envelope per `LogsService.Export` request on the
+same mTLS gRPC endpoint that receives metrics. The request has one resource,
+one `ScopeLogs` with scope name `sentinel.events`, and one `LogRecord` with the
+envelope's UTF-8 JSON in `body.string_value`. The envelope carries the identity
+and timestamps. Other OTLP record fields are optional and have no bearing on
+the event's identity.
+
+After durably storing the event, or finding an identical committed event,
+ingest returns gRPC `OK` without `partial_success` and supplies exactly one
+`sentinel-event-id` and one `sentinel-content-sha256` in the trailing metadata.
+The values must match the request's `event_id` and `content_sha256`. A transport
+error, missing or different acknowledgement, or partial success leaves the
+event pending. [Ingest implementation tracking](https://github.com/Xore/SENTINEL/issues/221)
+
+Before sending, the collector saves the serialized envelope in a separate
+SQLite cold queue at `<data_dir>/spool/events.sqlite3`. Retries, including
+after a collector restart, send the same bytes. This queue retains pending
+events without expiry or eviction. It uses `spool.max_bytes` and
+`spool.max_records` as independent capacity limits. A full event queue rejects
+a new event and logs the enqueue failure. Enable delivery with
+`EVENTS_ENABLED=true` or `events_enabled: true` once the target ingest serves
+this contract.
+
 ## V1 payload registry
 
 After validating the envelope, select the schema by its exact registered

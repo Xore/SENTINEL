@@ -23,7 +23,7 @@ from collector.pki.enroll import CA_FILENAME, CERT_FILENAME, KEY_FILENAME
 _MANAGED_PREFIXES = ("COLLECTOR_", "SITE_", "SCAN_LEVEL_", "BACKEND__", "WIFI__",
                      "MTR__", "BCAST_MCAST__", "EBPF__", "ICMP__", "TCP__", "HTTP__",
                      "DNS__", "LATENCY__", "HOST__", "SPOOL__", "HOT__", "LOG_LEVEL", "DATA_DIR",
-                     "MAX_CONCURRENT_PROBES")
+                     "MAX_CONCURRENT_PROBES", "EVENTS_ENABLED")
 
 
 @pytest.fixture(autouse=True)
