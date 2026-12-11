@@ -28,11 +28,12 @@ type MetricsSink interface {
 	WriteMetrics(context.Context, *collectormetricspb.ExportMetricsServiceRequest, identity.Collector) error
 }
 
-// CollectorRegistry authorizes a certificate and records authenticated contact.
+// CollectorRegistry authorizes a certificate and records authenticated contact,
+// returning the tenant of the enrolled site.
 // The operation must be atomic: an unauthorized/disabled certificate cannot
 // update last_seen.
 type CollectorRegistry interface {
-	AuthorizeAndMarkSeen(context.Context, identity.Collector, time.Time) error
+	AuthorizeAndMarkSeen(context.Context, identity.Collector, time.Time) (string, error)
 }
 
 // Service is the OTLP MetricsService implementation.
@@ -66,16 +67,24 @@ func (s *Service) Export(
 	if err := validateRequest(req, id); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	if err := s.registry.AuthorizeAndMarkSeen(ctx, id, time.Now().UTC()); err != nil {
-		if errors.Is(err, ErrCollectorUnauthorized) {
-			return nil, status.Error(codes.PermissionDenied, "collector certificate is not authorized")
-		}
-		return nil, status.Error(codes.Unavailable, "collector registry unavailable")
+	if _, err := authorizedTenant(ctx, s.registry, id); err != nil {
+		return nil, err
 	}
 	if err := s.sink.WriteMetrics(ctx, req, id); err != nil {
 		return nil, status.Error(codes.Unavailable, "site metric storage unavailable")
 	}
 	return &collectormetricspb.ExportMetricsServiceResponse{}, nil
+}
+
+func authorizedTenant(ctx context.Context, registry CollectorRegistry, id identity.Collector) (string, error) {
+	tenantID, err := registry.AuthorizeAndMarkSeen(ctx, id, time.Now().UTC())
+	if errors.Is(err, ErrCollectorUnauthorized) {
+		return "", status.Error(codes.PermissionDenied, "collector certificate is not authorized")
+	}
+	if err != nil || identity.ValidateIdentifier(tenantID) != nil {
+		return "", status.Error(codes.Unavailable, "collector registry unavailable")
+	}
+	return tenantID, nil
 }
 
 // ErrCollectorUnauthorized is returned for unknown, disabled, or

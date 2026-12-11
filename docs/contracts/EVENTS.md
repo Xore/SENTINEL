@@ -68,6 +68,19 @@ envelope's UTF-8 JSON in `body.string_value`. The envelope carries the identity
 and timestamps. Other OTLP record fields are optional and have no bearing on
 the event's identity.
 
+The collector endpoint requires both `site_id` and `collector_id` to match
+the collector certificate, including on federation heartbeats. Its registry
+checks the certificate serial and enabled enrollment, then sets the event's
+`tenant_id` from the enrolled site's `sites.tenant_id`. Existing site-local
+installations use `local` by default. A tenant supplied in the body is
+replaced before the event is used for storage or authorization.
+
+A site-origin envelope may omit `collector_id` on the separate global
+federation HTTPS endpoint defined by ADR 0003. That endpoint must authenticate
+the federation site's credential, match its enrolled site to `site_id`, and
+derive tenant scope from that enrollment. A collector credential cannot submit
+a site-origin event by omitting its collector ID.
+
 After durably storing the event, or finding an identical committed event,
 ingest returns gRPC `OK` without `partial_success` and supplies exactly one
 `sentinel-event-id` and one `sentinel-content-sha256` in the trailing metadata.

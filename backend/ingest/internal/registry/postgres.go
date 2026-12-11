@@ -51,30 +51,32 @@ func (registry *Postgres) Close() {
 
 // AuthorizeAndMarkSeen atomically updates only an enabled collector whose
 // currently registered certificate serial matches the mTLS peer certificate.
+// The returned tenant belongs to the enrolled site.
 func (registry *Postgres) AuthorizeAndMarkSeen(
 	ctx context.Context,
 	id identity.Collector,
 	observedAt time.Time,
-) error {
+) (string, error) {
 	if id.CertificateSerial == "" {
-		return ingest.ErrCollectorUnauthorized
+		return "", ingest.ErrCollectorUnauthorized
 	}
-	commandTag, err := registry.pool.Exec(ctx, `
+	var tenantID string
+	err := registry.pool.QueryRow(ctx, `
 		UPDATE collectors
 		   SET last_seen = $4
-		 WHERE site_id = $1
+		  FROM sites
+		 WHERE collectors.site_id = sites.site_id
+		   AND collectors.site_id = $1
 		   AND collector_id = $2
 		   AND certificate_serial = $3
 		   AND disabled_at IS NULL
-	`, id.SiteID, id.CollectorID, id.CertificateSerial, observedAt)
+		 RETURNING sites.tenant_id
+	`, id.SiteID, id.CollectorID, id.CertificateSerial, observedAt).Scan(&tenantID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ingest.ErrCollectorUnauthorized
+			return "", ingest.ErrCollectorUnauthorized
 		}
-		return fmt.Errorf("authorize collector: %w", err)
+		return "", fmt.Errorf("authorize collector: %w", err)
 	}
-	if commandTag.RowsAffected() != 1 {
-		return ingest.ErrCollectorUnauthorized
-	}
-	return nil
+	return tenantID, nil
 }
