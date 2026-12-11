@@ -8,7 +8,7 @@ import asyncio
 import logging
 import signal
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,6 +43,7 @@ from collector.pki.renew import (
 from collector.scheduler import run_scheduler
 from collector.store.hot import HotBuffer
 from collector.store.hot import register_metrics as register_hot_metrics
+from collector.transport.events import EventExport
 from collector.transport.otlp import (
     build_meter_provider,
     build_replay_sender,
@@ -82,9 +83,11 @@ class _HeartbeatCheck(BaseCheck):
         *,
         semaphore: asyncio.Semaphore | None = None,
         on_beat: Callable[[], None] | None = None,
+        publish_heartbeat: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         super().__init__(config, meter, semaphore=semaphore)
         self._on_beat = on_beat
+        self._publish_heartbeat = publish_heartbeat
         # Read at construction time (not a class-body assignment) so tests
         # can monkeypatch the module-level HEARTBEAT_INTERVAL_S before main()
         # builds this check.
@@ -117,6 +120,8 @@ class _HeartbeatCheck(BaseCheck):
         if self._on_beat is not None:
             self._on_beat()
         self._log.info("collector.heartbeat")
+        if self._publish_heartbeat is not None:
+            await self._publish_heartbeat()
         return CheckResult(ok=True)
 
 
@@ -255,11 +260,19 @@ def _build_checks(
     *,
     semaphore: asyncio.Semaphore | None,
     on_heartbeat: Callable[[], None] | None = None,
+    publish_heartbeat: Callable[[], Awaitable[None]] | None = None,
 ) -> list[BaseCheck]:
     """One check per target in each enabled probe family, the enabled host
     checks, plus heartbeat."""
     checks: list[BaseCheck] = [
-        _HeartbeatCheck(settings, meter, log, semaphore=semaphore, on_beat=on_heartbeat)
+        _HeartbeatCheck(
+            settings,
+            meter,
+            log,
+            semaphore=semaphore,
+            on_beat=on_heartbeat,
+            publish_heartbeat=publish_heartbeat,
+        )
     ]
 
     checks.extend(_build_network_checks(settings, meter, semaphore=semaphore))
@@ -347,7 +360,7 @@ def _replay_policy(settings: CollectorSettings) -> ReplayPolicy:
 
 @dataclass
 class _Export:
-    """The export pipeline: provider, optional durable spool and its replayer."""
+    """Metric export, optional metric replay, and durable event delivery."""
 
     provider: Any
     meter: Meter
@@ -355,6 +368,7 @@ class _Export:
     hot: HotBuffer | None = None
     sender: GrpcSender | None = None
     replayer: Replayer | None = None
+    events: EventExport | None = None
 
     @classmethod
     async def open(cls, settings: CollectorSettings, log: structlog.BoundLogger) -> _Export:
@@ -368,6 +382,11 @@ class _Export:
             spool.register_metrics(export.meter)
             export.sender = build_replay_sender(settings)
             export.replayer = Replayer(spool, export.sender, _replay_policy(settings))
+        if settings.events_enabled:
+            try:
+                export.events = await EventExport.open(settings, _replay_policy(settings))
+            except Exception as exc:
+                log.error("event_spool.unavailable", error_type=type(exc).__name__)
         return export
 
     async def close(self) -> None:
@@ -381,6 +400,8 @@ class _Export:
             await asyncio.to_thread(self.spool.queue.close)
         if self.hot is not None:
             await asyncio.to_thread(self.hot.close)
+        if self.events is not None:
+            await self.events.close()
 
 
 def _health_monitor(settings: CollectorSettings, spool: MetricSpool | None) -> HealthMonitor:
@@ -424,7 +445,12 @@ async def main(*, stop_event: asyncio.Event | None = None) -> int | None:
 
     semaphore = asyncio.Semaphore(settings.max_concurrent_probes)
     checks = _build_checks(
-        settings, meter, log, semaphore=semaphore, on_heartbeat=health.mark_heartbeat
+        settings,
+        meter,
+        log,
+        semaphore=semaphore,
+        on_heartbeat=health.mark_heartbeat,
+        publish_heartbeat=export.events.publish_heartbeat if export.events is not None else None,
     )
 
     if stop_event is None:
@@ -458,6 +484,8 @@ async def main(*, stop_event: asyncio.Event | None = None) -> int | None:
             tg.create_task(loop_latency_watchdog(stop_event=stop_event), name="loop_watchdog")
             if export.replayer is not None:
                 tg.create_task(export.replayer.run(stop_event=stop_event), name="spool_replay")
+            if export.events is not None:
+                tg.create_task(export.events.run(stop_event=stop_event), name="event_replay")
     finally:
         await _close_checks(checks, log)
         await export.close()

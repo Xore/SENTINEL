@@ -428,6 +428,15 @@ class TestSpoolConfig:
         s = load_settings(collector_id="c1", spool={"path": path})
         assert s.spool_path() == path
 
+    def test_event_and_metric_spool_path_cannot_overlap(self, tmp_path):
+        with pytest.raises(ConfigError, match="event and metric spool paths must differ"):
+            load_settings(
+                collector_id="c1",
+                data_dir=str(tmp_path),
+                events_enabled=True,
+                spool={"path": str(tmp_path / "spool" / "events.sqlite3")},
+            )
+
     @pytest.mark.parametrize(
         "override",
         [

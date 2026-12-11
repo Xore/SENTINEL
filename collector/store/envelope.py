@@ -11,8 +11,8 @@ the one this module implements.
 New records require a lowercase canonical UUIDv4 or UUIDv7. The v1 reader
 also accepts canonical IDs written by older collectors that allowed any UUID.
 
-Stored by `collector.store.sqlite_queue`; produced and replayed by
-`collector.transport.spool`.
+Stored by `collector.store.sqlite_queue` and used by the metric and event
+transport queues.
 """
 from __future__ import annotations
 
