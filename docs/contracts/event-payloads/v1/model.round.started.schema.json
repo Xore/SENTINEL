@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.local/schemas/event-payloads/v1/model.round.started.json",
+  "title": "model.round.started payload (durable envelope v1)",
+  "type": "object",
+  "properties": {
+    "round_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model_id": {
+      "$ref": "https://sentinel.local/schemas/identifiers-v1.json#/$defs/model_id"
+    },
+    "model_version": {
+      "$ref": "https://sentinel.local/schemas/identifiers-v1.json#/$defs/model_version"
+    }
+  },
+  "required": [
+    "round_id"
+  ],
+  "additionalProperties": true
+}
