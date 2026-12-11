@@ -27,9 +27,9 @@ func TestPostgresAuthorizeAndMarkSeen(t *testing.T) {
 	defer registry.Close()
 
 	_, err = registry.pool.Exec(ctx, `
-		INSERT INTO sites (site_id, display_name)
-		VALUES ('integration-site', 'Integration Site')
-		ON CONFLICT (site_id) DO NOTHING;
+		INSERT INTO sites (site_id, display_name, tenant_id)
+		VALUES ('integration-site', 'Integration Site', 'tenant-integrated')
+		ON CONFLICT (site_id) DO UPDATE SET tenant_id = EXCLUDED.tenant_id;
 
 		INSERT INTO collectors (
 			site_id, collector_id, certificate_serial
@@ -51,8 +51,13 @@ func TestPostgresAuthorizeAndMarkSeen(t *testing.T) {
 		CollectorID:       "probe-01",
 		CertificateSerial: "42",
 	}
-	if err := registry.AuthorizeAndMarkSeen(ctx, id, observedAt); err != nil {
+	tenantID, err := registry.AuthorizeAndMarkSeen(ctx, id, observedAt)
+	if err != nil {
 		t.Fatalf("AuthorizeAndMarkSeen() error = %v", err)
+	}
+
+	if tenantID != "tenant-integrated" {
+		t.Fatalf("tenant = %q", tenantID)
 	}
 
 	var lastSeen time.Time
@@ -106,7 +111,7 @@ func TestPostgresRejectsMismatchedAndDisabledCollectors(t *testing.T) {
 		{SiteID: "disabled-site", CollectorID: "unknown", CertificateSerial: "42"},
 	}
 	for _, id := range cases {
-		err := registry.AuthorizeAndMarkSeen(ctx, id, time.Now().UTC())
+		_, err := registry.AuthorizeAndMarkSeen(ctx, id, time.Now().UTC())
 		if !errors.Is(err, ingest.ErrCollectorUnauthorized) {
 			t.Fatalf("AuthorizeAndMarkSeen(%#v) error = %v", id, err)
 		}

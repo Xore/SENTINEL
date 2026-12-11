@@ -33,10 +33,10 @@ func (registry *recordingRegistry) AuthorizeAndMarkSeen(
 	_ context.Context,
 	id identity.Collector,
 	_ time.Time,
-) error {
+) (string, error) {
 	registry.id = id
 	registry.calls++
-	return registry.err
+	return "tenant-a", registry.err
 }
 
 func (sink *recordingSink) WriteMetrics(
