@@ -584,3 +584,44 @@ func assertResponseMatchesSpec(
 		}
 	}
 }
+
+func TestUnknownRouteAndMethodUseErrorEnvelope(t *testing.T) {
+	handler := newConformanceFixtures().handler(t)
+	tests := []struct {
+		name, method, target, code string
+		status                     int
+	}{
+		{name: "unknown route", method: http.MethodGet, target: "/api/v1/unknown", status: http.StatusNotFound, code: "not_found"},
+		{name: "unsupported method", method: http.MethodPut, target: "/healthz", status: http.StatusMethodNotAllowed, code: "invalid_request"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			response := performRequestBody(handler, tc.method, tc.target, "", "")
+			if response.Code != tc.status {
+				t.Fatalf("status = %d, want %d; body: %s", response.Code, tc.status, response.Body)
+			}
+			if got := response.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+				t.Fatalf("Content-Type = %q, want application/json", got)
+			}
+			var body struct {
+				Error struct {
+					Code      string `json:"code"`
+					Message   string `json:"message"`
+					RequestID string `json:"request_id"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode error envelope: %v", err)
+			}
+			if body.Error.Code != tc.code || body.Error.Message == "" {
+				t.Errorf("error = %+v, want code %q and non-empty message", body.Error, tc.code)
+			}
+			if body.Error.RequestID == "" || body.Error.RequestID != response.Header().Get("X-Request-ID") {
+				t.Errorf("error request_id %q does not match X-Request-ID %q", body.Error.RequestID, response.Header().Get("X-Request-ID"))
+			}
+			if response.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("Cache-Control = %q, want no-store", response.Header().Get("Cache-Control"))
+			}
+		})
+	}
+}

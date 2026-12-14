@@ -82,7 +82,14 @@ func NewRouter(
 	}
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
+	router.HandleMethodNotAllowed = true
 	router.Use(gin.Recovery(), requestID(), securityHeaders())
+	router.NoRoute(func(ctx *gin.Context) {
+		writeError(ctx, http.StatusNotFound, "not_found", "resource not found")
+	})
+	router.NoMethod(func(ctx *gin.Context) {
+		writeError(ctx, http.StatusMethodNotAllowed, "invalid_request", "method not allowed")
+	})
 
 	router.GET("/healthz", func(ctx *gin.Context) {
 		ctx.JSON(http.StatusOK, gin.H{"status": "ok"})
