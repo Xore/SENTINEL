@@ -196,6 +196,30 @@ func conformanceCases(t *testing.T) []conformanceCase {
 			setup: func(f *conformanceFixtures) { f.registry.pingErr = errTest },
 		},
 
+		// WebSocket ticket.
+		{
+			name: "ticket issued", method: "POST", target: ticketPath, template: ticketPath,
+			role: "viewer", body: ticketBody, status: 200,
+		},
+		{
+			name: "ticket invalid site", method: "POST", target: ticketPath, template: ticketPath,
+			role: "viewer", body: `{"site_id":"BAD"}`, status: 400,
+		},
+		{
+			name: "ticket missing bearer", method: "POST", target: ticketPath, template: ticketPath,
+			body: ticketBody, status: 401,
+		},
+		{
+			name: "ticket denied", method: "POST", target: ticketPath, template: ticketPath,
+			role: "viewer", body: ticketBody, status: 404,
+			setup: func(f *conformanceFixtures) { f.registry.authorized = false },
+		},
+		{
+			name: "ticket unavailable", method: "POST", target: ticketPath, template: ticketPath,
+			role: "viewer", body: ticketBody, status: 503,
+			setup: func(f *conformanceFixtures) { f.registry.authErr = errTest },
+		},
+
 		// Collectors.
 		{
 			name: "collectors list", method: "GET", target: "/api/v1/collectors",

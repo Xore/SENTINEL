@@ -16,9 +16,15 @@ Optional settings:
 - `SENTINEL_API_JWT_AUDIENCE` (default `sentinel-site-api`)
 - `SENTINEL_API_VM_QUERY_URL` (default `http://victoriametrics:8428`)
 
-The API never issues tokens. An identity provider or the deployment's
+The API never issues JWTs. An identity provider or the deployment's
 authentication boundary issues short-lived tokens according to
 `docs/contracts/API.md`.
+
+Browser clients exchange a JWT for a single-use ticket at
+`POST /api/v1/ws/ticket` before upgrading `/api/v1/ws`. Apply migration 000009
+before deploying the API. The handshake supports bearer clients directly.
+The server handles WebSocket control frames. Live change publication remains
+part of API-01.
 
 ## Contracts
 

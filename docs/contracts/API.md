@@ -27,8 +27,8 @@ OpenAPI document.
 
 ## Authentication
 
-`/healthz` and `/readyz` are unauthenticated. Every `/api/v1/**` endpoint
-requires:
+`/healthz` and `/readyz` are unauthenticated. Every `/api/v1/**` REST request
+requires a bearer JWT. WebSocket upgrades also accept a single-use ticket.
 
 ```text
 Authorization: Bearer <JWT>
@@ -305,25 +305,42 @@ failures return `503 unavailable`.
 
 ## Live updates (WebSocket)
 
+### `POST /api/v1/ws/ticket`
+
+Send the bearer JWT and a JSON body such as `{"site_id":"site-a"}`. Any enabled
+role may request a ticket for one site within both its JWT and current database
+scope. A successful response (`200`) contains `data.ticket` (32 random bytes
+encoded as unpadded base64url) and `data.expires_at` (UTC). The ticket expires
+after 15 seconds or at the JWT expiry, whichever comes first. The API stores
+only its SHA-256 digest alongside the user, role, site and token timestamps.
+All replicas share PostgreSQL, where redemption atomically removes the ticket.
+
+The endpoint rejects invalid input (`400`), missing or invalid authentication
+(`401`), and unknown or unauthorized sites (`404`). A database error returns
+`503`. Never cache the ticket or log the response body.
+
 ### `GET /api/v1/ws` (WebSocket upgrade)
 
 A push-only channel for the dashboard. The UI uses these messages to invalidate
 or patch cached REST resources. They are never a second source of truth
 (ADR 0013).
 
-- **Authentication.** The upgrade request carries `Authorization: Bearer <JWT>`
-  and is authorized exactly like a REST request, including the database
-  revalidation described above. A failed handshake returns the REST error
-  envelope with `401 unauthorized` or `503 unavailable` before the connection
-  upgrades.
-- **Open decision.** Browsers cannot set an `Authorization` header on a
-  WebSocket. Before the UI connects, the project must choose a browser mechanism,
-  for example a short-lived ticket obtained over REST. This contract does not
-  choose one.
+- **Browser authentication.** After a successful ticket request, open
+  `new WebSocket("wss://" + location.host + "/api/v1/ws", ["sentinel.v1", "ticket." + data.ticket])`.
+  Only `sentinel.v1` is negotiated. Redact `Sec-WebSocket-Protocol` and
+  `Authorization` from proxy and application logs. Request a fresh ticket on
+  every reconnect, including after a failed upgrade.
+- **Other clients.** Use `Authorization: Bearer <JWT>` without subprotocols.
+  The server rejects mixed credentials and accepts no query parameters.
+- **Handshake.** Both paths recheck database access before upgrading. An
+  invalid upgrade or query returns `400`, missing, expired, reused or revoked
+  credentials return `401`, a mismatched Origin host returns `403`, and a
+  dependency failure returns `503`. Errors use the REST envelope. The parent
+  JWT expiry limits the lifetime of the connection.
 - **Direction.** Server to client only. The server defines no client-to-server
   messages.
 - **Scope.** Events are delivered only for sites in the intersection of JWT and
-  database scope.
+  database scope. A ticket further restricts the connection to its single site.
 - **Envelope.** Each text frame is one JSON object:
 
   ```json

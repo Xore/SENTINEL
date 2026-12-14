@@ -3,7 +3,7 @@
   "info": {
     "title": "SENTINEL site API live updates",
     "version": "1.0.0",
-    "description": "Server-to-client WebSocket channel for the versioned site API. Messages are change notifications: a client uses them to invalidate or patch its cached REST resources (ADR 0013) and never treats them as a second source of truth. The client sends no messages; the channel is push-only. Payloads reuse the resource schemas from openapi-v1.json so REST and WebSocket cannot drift. Delivery is best effort: after a reconnect, clients refetch the REST resources they depend on rather than replaying missed events. Each event's data.site_id must equal the envelope site_id. The handshake is authorized exactly like any /api/v1 request; a failed handshake is answered with the REST error envelope in openapi-v1.json (401 or 503) before the upgrade completes."
+    "description": "Server-to-client WebSocket channel for the versioned site API. Messages are change notifications: a client uses them to invalidate or patch its cached REST resources (ADR 0013) and never treats them as a second source of truth. The client sends no messages; the channel is push-only. Payloads reuse the resource schemas from openapi-v1.json so REST and WebSocket cannot drift. Delivery is best effort: after a reconnect, clients refetch the REST resources they depend on rather than replaying missed events. Each event's data.site_id must equal the envelope site_id. Use either a WebSocket ticket from POST /api/v1/ws/ticket or an Authorization bearer header. Query parameters are forbidden. Failed handshakes return the REST error envelope (400, 401, 403 or 503) before upgrade."
   },
   "defaultContentType": "application/json",
   "servers": {
@@ -20,6 +20,9 @@
       "security": [
         {
           "$ref": "#/components/securitySchemes/bearerAuth"
+        },
+        {
+          "$ref": "#/components/securitySchemes/webSocketTicket"
         }
       ]
     }
@@ -28,7 +31,7 @@
     "siteEvents": {
       "address": "/api/v1/ws",
       "title": "Site change events",
-      "description": "One authenticated connection per client. The server pushes change events for the sites the token is authorized for. Events for sites outside the JWT and database scope are never sent.",
+      "description": "One authenticated connection per client. Browser tickets authorize only the selected site. The server rechecks current access on every handshake. Events for sites outside the JWT and database scope are never sent.",
       "messages": {
         "collectorStateChanged": {
           "$ref": "#/components/messages/collectorStateChanged"
@@ -43,13 +46,24 @@
       "bindings": {
         "ws": {
           "method": "GET",
+          "query": {
+            "type": "object",
+            "additionalProperties": false
+          },
           "headers": {
             "type": "object",
-            "required": ["Authorization"],
+            "oneOf": [
+              { "required": ["Authorization"] },
+              { "required": ["Sec-WebSocket-Protocol"] }
+            ],
             "properties": {
               "Authorization": {
                 "type": "string",
                 "pattern": "^Bearer .+$"
+              },
+              "Sec-WebSocket-Protocol": {
+                "type": "string",
+                "pattern": "^sentinel[.]v1, *ticket[.][A-Za-z0-9_-]{43}$"
               }
             }
           }
@@ -80,6 +94,12 @@
   },
   "components": {
     "securitySchemes": {
+      "webSocketTicket": {
+        "type": "httpApiKey",
+        "in": "header",
+        "name": "Sec-WebSocket-Protocol",
+        "description": "Offer sentinel.v1, ticket.<ticket> after POST /api/v1/ws/ticket. Only sentinel.v1 is negotiated. The user- and site-bound ticket expires within 15 seconds and can be redeemed once. Reconnect with a new ticket."
+      },
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",

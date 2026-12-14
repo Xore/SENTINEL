@@ -20,6 +20,7 @@ import (
 var routerTestSecret = []byte(strings.Repeat("r", 32))
 
 type fakeRegistry struct {
+	webSocketTickets
 	collectors []registry.Collector
 	access     registry.Access
 	pingErr    error
