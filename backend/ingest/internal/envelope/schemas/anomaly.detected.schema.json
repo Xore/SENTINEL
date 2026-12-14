@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.local/schemas/event-payloads/v1/anomaly.detected.json",
+  "title": "anomaly.detected payload (durable envelope v1)",
+  "type": "object",
+  "properties": {
+    "anomaly_id": {
+      "$ref": "https://sentinel.local/schemas/identifiers-v1.json#/$defs/anomaly_id"
+    },
+    "metric": {
+      "type": "string"
+    },
+    "score": {
+      "type": "integer"
+    },
+    "delta": {
+      "type": "integer"
+    }
+  },
+  "additionalProperties": true
+}

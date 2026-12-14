@@ -108,8 +108,11 @@ CREATE TABLE public.durable_events (
     observed_at timestamp with time zone NOT NULL,
     idempotency_key text NOT NULL,
     content_sha256 bytea NOT NULL,
-    payload jsonb NOT NULL,
+    payload json NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    quarantined boolean DEFAULT false NOT NULL,
+    correlation_id uuid,
+    producer json,
     CONSTRAINT durable_events_content_sha256_check CHECK ((octet_length(content_sha256) = 32)),
     CONSTRAINT durable_events_schema_version_check CHECK ((schema_version > 0))
 );
@@ -127,6 +130,21 @@ CREATE TABLE public.enrollment_tokens (
     consumed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT enrollment_tokens_token_sha256_check CHECK ((octet_length(token_sha256) = 32))
+);
+
+
+--
+-- Name: event_hash_conflicts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.event_hash_conflicts (
+    tenant_id text NOT NULL,
+    site_id text NOT NULL,
+    event_id uuid NOT NULL,
+    collector_id text NOT NULL,
+    attempted_sha256 bytea NOT NULL,
+    rejected_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT event_hash_conflicts_attempted_sha256_check CHECK ((octet_length(attempted_sha256) = 32))
 );
 
 
@@ -628,6 +646,14 @@ ALTER TABLE ONLY public.enrollment_tokens
 
 ALTER TABLE ONLY public.enrollment_tokens
     ADD CONSTRAINT enrollment_tokens_site_id_fkey FOREIGN KEY (site_id) REFERENCES public.sites(site_id);
+
+
+--
+-- Name: event_hash_conflicts event_hash_conflicts_tenant_id_site_id_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_hash_conflicts
+    ADD CONSTRAINT event_hash_conflicts_tenant_id_site_id_event_id_fkey FOREIGN KEY (tenant_id, site_id, event_id) REFERENCES public.durable_events(tenant_id, site_id, event_id);
 
 
 --

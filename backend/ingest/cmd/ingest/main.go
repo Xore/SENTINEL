@@ -19,6 +19,7 @@ import (
 	"github.com/Xore/analyseLaptop/backend/ingest/internal/registry"
 	"github.com/Xore/analyseLaptop/backend/ingest/internal/sink"
 	"github.com/Xore/analyseLaptop/backend/ingest/internal/transport"
+	collectorlogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	collectormetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -83,6 +84,11 @@ func run() error {
 		return err
 	}
 
+	logsService, err := ingest.NewLogsService(collectorRegistry)
+	if err != nil {
+		return err
+	}
+
 	listener, err := net.Listen("tcp", cfg.GRPCAddress)
 	if err != nil {
 		return err
@@ -93,6 +99,7 @@ func run() error {
 		grpc.Creds(credentials.NewTLS(tlsConfig)),
 		grpc.MaxRecvMsgSize(cfg.MaxMessageBytes),
 	)
+	collectorlogspb.RegisterLogsServiceServer(grpcServer, logsService)
 	collectormetricspb.RegisterMetricsServiceServer(grpcServer, metricService)
 
 	var ready atomic.Bool
@@ -102,6 +109,7 @@ func run() error {
 		&ready,
 		enrollment.NewHandler(enrollmentService),
 		enrollment.NewRenewHandler(enrollmentService),
+		http.HandlerFunc(logsService.Metrics),
 	)
 	errorChannel := make(chan error, 2)
 	go func() {
@@ -147,6 +155,7 @@ func newHTTPServer(
 	ready *atomic.Bool,
 	enrollmentHandler http.Handler,
 	renewalHandler http.Handler,
+	metricsHandler http.Handler,
 ) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(writer http.ResponseWriter, _ *http.Request) {
@@ -159,6 +168,7 @@ func newHTTPServer(
 		}
 		writer.WriteHeader(http.StatusNoContent)
 	})
+	mux.Handle("/metrics", metricsHandler)
 	mux.Handle("/api/pki/enroll", enrollmentHandler)
 	mux.Handle("/api/pki/renew", renewalHandler)
 	return &http.Server{

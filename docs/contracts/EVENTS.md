@@ -179,3 +179,12 @@ Consumers:
 - quarantine unknown event types instead of discarding them;
 - never reinterpret an existing field;
 - record validation rejection metrics without putting raw payloads in logs.
+
+Site ingest exposes the Prometheus counter
+`sentinel_event_validation_rejections_total` at `GET /metrics`. Each rejected
+OTLP request shape, malformed envelope, invalid registered payload, or event
+ID with conflicting content increments the counter once. Unknown event types
+are durably retained in `durable_events` with `quarantined = true`. Consumers
+processing known events must select `WHERE NOT quarantined`. A conflicting
+retry records the submitting collector and attempted hash in
+`event_hash_conflicts`; the original event remains authoritative.

@@ -233,14 +233,8 @@ func equalStrings(a, b []string) bool {
 // TestTypedPayloadContracts exercises the same payload cases and archived
 // producer envelopes as the Python suite. Resolve the identifier schema locally.
 func TestTypedPayloadContracts(t *testing.T) {
-	compiler := jsonschema.NewCompiler()
-	compiler.AssertFormat()
-	identifiers, err := jsonschema.UnmarshalJSON(bytes.NewReader(readFixture(t,
-		"../../../../contracts/identifiers-v1.schema.json")))
+	schemas, err := LoadPayloadSchemas()
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := compiler.AddResource("https://sentinel.local/schemas/identifiers-v1.json", identifiers); err != nil {
 		t.Fatal(err)
 	}
 
@@ -251,23 +245,14 @@ func TestTypedPayloadContracts(t *testing.T) {
 	if err := json.Unmarshal(readFixture(t, contractDir+"/fixtures/event-payloads-v1.json"), &cases); err != nil {
 		t.Fatal(err)
 	}
-	directory := filepath.Join(contractDir, "event-payloads", "v1")
-	paths, err := filepath.Glob(filepath.Join(directory, "*.schema.json"))
-	if err != nil || len(paths) == 0 || len(paths) != len(cases) {
-		t.Fatalf("payload schemas: %d files, %d fixture groups, glob error %v", len(paths), len(cases), err)
+	if len(schemas) == 0 || len(schemas) != len(cases) {
+		t.Fatalf("payload schemas: %d embedded, %d fixture groups", len(schemas), len(cases))
 	}
-	schemas := make(map[string]*jsonschema.Schema)
-	for _, path := range paths {
-		name := strings.TrimSuffix(filepath.Base(path), ".schema.json")
+	for name, schema := range schemas {
 		examples := cases[name]
 		if len(examples.Valid) == 0 || len(examples.Invalid) == 0 {
 			t.Fatalf("%s: expected both valid and invalid payload fixtures", name)
 		}
-		schema, err := compiler.Compile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		schemas[name] = schema
 		t.Run(name, func(t *testing.T) {
 			for i, data := range examples.Valid {
 				if err := schemaVerdict(t, schema, data); err != nil {

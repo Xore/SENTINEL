@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.local/schemas/event-payloads/v1/rca.result.json",
+  "title": "rca.result payload (durable envelope v1)",
+  "type": "object",
+  "properties": {
+    "rca_id": {
+      "$ref": "https://sentinel.local/schemas/identifiers-v1.json#/$defs/rca_id"
+    },
+    "anomaly_id": {
+      "$ref": "https://sentinel.local/schemas/identifiers-v1.json#/$defs/anomaly_id"
+    }
+  },
+  "additionalProperties": true
+}
