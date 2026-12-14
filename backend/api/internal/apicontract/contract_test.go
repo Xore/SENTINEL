@@ -18,6 +18,7 @@ import (
 var requiredResponses = map[string][]string{
 	"GET /healthz":                              {"200"},
 	"GET /readyz":                               {"200", "503"},
+	"POST /api/v1/ws/ticket":                    {"200", "400", "401", "404", "503"},
 	"GET /api/v1/collectors":                    {"200", "401", "503"},
 	"GET /api/v1/metrics/range":                 {"200", "400", "401", "404", "503"},
 	"GET /api/v1/maintenance-windows":           {"200", "400", "401", "503"},
@@ -471,6 +472,29 @@ func TestAPIDocAgreesWithSpecs(t *testing.T) {
 	for _, code := range ErrorCodes {
 		if !strings.Contains(prose, "`"+code+"`") {
 			t.Errorf("API.md does not document error code `%s`", code)
+		}
+	}
+}
+
+func TestWebSocketHeadersRequireExactlyOneCredential(t *testing.T) {
+	c := loadContracts(t)
+	schema, err := c.Compile(AsyncAPIFile, Pointer("channels", "siteEvents", "bindings", "ws", "headers"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer := "sentinel.v1, ticket." + strings.Repeat("a", 43)
+	for _, tc := range []struct {
+		headers map[string]any
+		valid   bool
+	}{
+		{map[string]any{"Authorization": "Bearer jwt"}, true},
+		{map[string]any{"Sec-WebSocket-Protocol": offer}, true},
+		{map[string]any{"Authorization": "Bearer jwt", "Sec-WebSocket-Protocol": offer}, false},
+		{map[string]any{"Sec-WebSocket-Protocol": "sentinel.v1, ticket.short"}, false},
+		{map[string]any{}, false},
+	} {
+		if err := schema.Validate(tc.headers); (err == nil) != tc.valid {
+			t.Errorf("headers %v valid=%t, want %t", tc.headers, err == nil, tc.valid)
 		}
 	}
 }

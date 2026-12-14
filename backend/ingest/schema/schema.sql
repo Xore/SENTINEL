@@ -319,6 +319,23 @@ CREATE TABLE public.users (
 
 
 --
+-- Name: websocket_tickets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.websocket_tickets (
+    ticket_sha256 bytea NOT NULL,
+    user_id text NOT NULL,
+    site_id text NOT NULL,
+    role text NOT NULL,
+    token_issued_at timestamp with time zone NOT NULL,
+    token_expires_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT websocket_tickets_check CHECK ((expires_at <= token_expires_at)),
+    CONSTRAINT websocket_tickets_ticket_sha256_check CHECK ((octet_length(ticket_sha256) = 32))
+);
+
+
+--
 -- Name: alert_instances alert_instances_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -479,6 +496,14 @@ ALTER TABLE ONLY public.users
 
 
 --
+-- Name: websocket_tickets websocket_tickets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.websocket_tickets
+    ADD CONSTRAINT websocket_tickets_pkey PRIMARY KEY (ticket_sha256);
+
+
+--
 -- Name: alert_instances_open_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -560,6 +585,13 @@ CREATE INDEX operational_audit_site_time_idx ON public.operational_audit_log USI
 --
 
 CREATE INDEX user_site_access_site_idx ON public.user_site_access USING btree (site_id, user_id);
+
+
+--
+-- Name: websocket_tickets_expiry_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX websocket_tickets_expiry_idx ON public.websocket_tickets USING btree (expires_at);
 
 
 --
@@ -742,6 +774,14 @@ ALTER TABLE ONLY public.user_site_access
 
 ALTER TABLE ONLY public.user_site_access
     ADD CONSTRAINT user_site_access_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(user_id) ON DELETE CASCADE;
+
+
+--
+-- Name: websocket_tickets websocket_tickets_user_id_site_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.websocket_tickets
+    ADD CONSTRAINT websocket_tickets_user_id_site_id_fkey FOREIGN KEY (user_id, site_id) REFERENCES public.user_site_access(user_id, site_id) ON DELETE CASCADE;
 
 
 --

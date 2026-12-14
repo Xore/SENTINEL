@@ -108,6 +108,9 @@ func (v *Validator) ValidateAuthorization(header string) (Principal, error) {
 	}, nil
 }
 
+// ValidSiteID checks the site identifier shared by JWTs and ticket requests.
+func ValidSiteID(site string) bool { return siteIDPattern.MatchString(site) }
+
 func normalizeSites(input []string) ([]string, error) {
 	if len(input) == 0 || len(input) > maxAuthorizedSites {
 		return nil, errors.New("invalid site scope")
@@ -115,7 +118,7 @@ func normalizeSites(input []string) ([]string, error) {
 	seen := make(map[string]struct{}, len(input))
 	sites := make([]string, 0, len(input))
 	for _, siteID := range input {
-		if !siteIDPattern.MatchString(siteID) {
+		if !ValidSiteID(siteID) {
 			return nil, errors.New("invalid site scope")
 		}
 		if _, exists := seen[siteID]; exists {

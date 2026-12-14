@@ -86,6 +86,55 @@
         }
       }
     },
+    "/api/v1/ws/ticket": {
+      "post": {
+        "operationId": "issueWebSocketTicket",
+        "summary": "Exchange a bearer JWT for a single-use WebSocket ticket",
+        "description": "Any enabled role. The ticket is bound to the authenticated user and one authorized site. Offer sentinel.v1 and ticket.<ticket> as WebSocket subprotocols on /api/v1/ws. Never put credentials in the URL. Obtain a fresh ticket on reconnect.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebSocketTicketRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One opaque ticket valid for up to 15 seconds and never beyond the parent JWT expiry.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSocketTicketResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/collectors": {
       "get": {
         "operationId": "listCollectors",
@@ -828,6 +877,45 @@
       }
     },
     "schemas": {
+      "WebSocketTicketRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "site_id"
+        ],
+        "properties": {
+          "site_id": {
+            "$ref": "#/components/schemas/SiteId"
+          }
+        }
+      },
+      "WebSocketTicketResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ticket",
+              "expires_at"
+            ],
+            "properties": {
+              "ticket": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$"
+              },
+              "expires_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        }
+      },
       "SiteId": {
         "type": "string",
         "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",

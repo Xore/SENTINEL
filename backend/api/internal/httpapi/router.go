@@ -4,6 +4,7 @@ package httpapi
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -30,6 +31,9 @@ var fallbackRequestIDSequence atomic.Uint64
 // Registry is the storage boundary used by the HTTP API.
 type Registry interface {
 	Ping(context.Context) error
+	SaveWebSocketTicket(context.Context, [sha256.Size]byte, auth.Principal, string) (time.Time, error)
+	TakeWebSocketTicket(context.Context, [sha256.Size]byte) (auth.Principal, error)
+	AuthorizedSites(context.Context, auth.Principal) ([]string, error)
 	ListCollectors(context.Context, registry.Access) ([]registry.Collector, error)
 	AuthorizeSite(context.Context, registry.Access, string) (bool, error)
 }
@@ -104,6 +108,8 @@ func NewRouter(
 
 	api := router.Group("/api/v1")
 	api.Use(authenticate(validator))
+	api.POST("/ws/ticket", issueWebSocketTicket(store))
+	router.GET("/api/v1/ws", authenticateWebSocket(store, validator), upgradeWebSocket)
 	api.GET("/collectors", func(ctx *gin.Context) {
 		principal, ok := ctx.Get(principalKey)
 		if !ok {
