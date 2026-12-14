@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.local/schemas/event-payloads/v1/federation.heartbeat.json",
+  "title": "federation.heartbeat payload (durable envelope v1)",
+  "type": "object",
+  "additionalProperties": true
+}

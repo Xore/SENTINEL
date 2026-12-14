@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Xore/analyseLaptop/backend/ingest/internal/envelope"
 	"github.com/Xore/analyseLaptop/backend/ingest/internal/identity"
 	"github.com/Xore/analyseLaptop/backend/ingest/internal/ingest"
 	"github.com/jackc/pgx/v5"
@@ -128,5 +130,74 @@ func TestPostgresRejectsMismatchedAndDisabledCollectors(t *testing.T) {
 	}
 	if lastSeen != nil {
 		t.Fatalf("unauthorized request updated last_seen: %s", lastSeen)
+	}
+}
+
+func TestConcurrentEventStorage(t *testing.T) {
+	ctx := context.Background()
+	r, err := Open(ctx, os.Getenv("SENTINEL_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	_, err = r.pool.Exec(ctx, `
+		INSERT INTO sites (site_id, display_name) VALUES
+			('event-site', 'test'), ('other-site', 'test') ON CONFLICT DO NOTHING;
+		INSERT INTO collectors (site_id, collector_id) VALUES
+			('event-site', 'event-probe'), ('other-site', 'event-probe') ON CONFLICT DO NOTHING`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := r.pool.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	e := &envelope.Envelope{
+		TenantID: "local", SiteID: "event-site", CollectorID: "event-probe",
+		EventID: id, IdempotencyKey: id, SchemaVersion: 1, EventType: "custom.event",
+		OccurredAt: time.Now(), ObservedAt: time.Now(), Payload: []byte(`{"opaque":"\u0000"}`),
+		ContentSHA256: strings.Repeat("a", 64),
+	}
+	results := make(chan error, 8)
+	for i := 0; i < cap(results); i++ {
+		go func() { results <- r.StoreEvent(ctx, e, true) }()
+	}
+	for i := 0; i < cap(results); i++ {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.ContentSHA256 = strings.Repeat("b", 64)
+	if err := r.StoreEvent(ctx, e, false); !errors.Is(err, ingest.ErrEventConflict) {
+		t.Fatalf("conflicting retry: %v", err)
+	}
+	// The conflicting hash is a new event in each independent scope.
+	for _, scope := range []struct{ tenant, site string }{
+		{"local", "other-site"}, {"another-tenant", "event-site"},
+	} {
+		other := *e
+		other.TenantID, other.SiteID = scope.tenant, scope.site
+		other.Producer = &envelope.Producer{Service: "probe", Version: "v1"}
+		other.CorrelationID = id
+		if err := r.StoreEvent(ctx, &other, false); err != nil {
+			t.Fatalf("independent scope %v: %v", scope, err)
+		}
+	}
+	var stored, accepted, audited int
+	err = r.pool.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*) FROM durable_events
+			 WHERE event_id=$1 AND quarantined AND encode(content_sha256,'hex')=$2),
+			(SELECT count(*) FROM durable_events
+			 WHERE event_id=$1 AND NOT quarantined AND encode(content_sha256,'hex')=$3
+			   AND correlation_id=$1 AND producer->>'service'='probe'),
+			(SELECT count(*) FROM event_hash_conflicts
+			 WHERE event_id=$1 AND encode(attempted_sha256,'hex')=$3)`,
+		id, strings.Repeat("a", 64), e.ContentSHA256).Scan(&stored, &accepted, &audited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored != 1 || accepted != 2 || audited != 1 {
+		t.Fatalf("quarantined %d, accepted %d, audited %d", stored, accepted, audited)
 	}
 }

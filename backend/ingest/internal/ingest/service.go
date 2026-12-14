@@ -1,4 +1,4 @@
-// Package ingest implements the authenticated OTLP metrics boundary.
+// Package ingest implements the authenticated OTLP metrics and event boundary.
 package ingest
 
 import (

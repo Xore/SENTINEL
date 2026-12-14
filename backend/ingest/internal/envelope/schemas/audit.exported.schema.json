@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.local/schemas/event-payloads/v1/audit.exported.json",
+  "title": "audit.exported payload (durable envelope v1)",
+  "type": "object",
+  "properties": {
+    "audit_id": {
+      "$ref": "https://sentinel.local/schemas/identifiers-v1.json#/$defs/audit_id"
+    }
+  },
+  "required": [
+    "audit_id"
+  ],
+  "additionalProperties": true
+}
