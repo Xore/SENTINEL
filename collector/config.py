@@ -13,12 +13,15 @@ overrides all flow through one place. Schema mirrors
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
+import logging
 import math
 import os
 import re
 import signal
 from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -26,16 +29,19 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     ValidationError,
     ValidationInfo,
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
+    SettingsError,
 )
 
 from collector.utils.thread_pool import default_worker_count
@@ -98,7 +104,9 @@ def _validate_icmp_host(value: str) -> str:
     except ValueError:
         return value
     if address.version != 4:
-        raise ValueError("ICMP and latency probes currently support IPv4 only")
+        raise PydanticCustomError(
+            "ipv4_only", "ICMP and latency probes currently support IPv4 only"
+        )
     return value
 
 
@@ -120,13 +128,16 @@ def _validate_target_list(targets: list[Any], family: str) -> list[Any]:
     """Shared cap/uniqueness check for every probe family's target list —
     at most `_MAX_TARGETS_PER_FAMILY` entries, unique `target_id` values."""
     if len(targets) > _MAX_TARGETS_PER_FAMILY:
-        raise ValueError(
-            f"{family} targets: at most {_MAX_TARGETS_PER_FAMILY} allowed, got {len(targets)}"
+        raise PydanticCustomError(
+            "target_limit", "{family} targets: at most {cap} allowed",
+            {"family": family, "cap": _MAX_TARGETS_PER_FAMILY},
         )
     seen: set[str] = set()
     for target in targets:
         if target.target_id in seen:
-            raise ValueError(f"{family} targets: duplicate target_id {target.target_id!r}")
+            raise PydanticCustomError(
+                "duplicate_target_id", "{family} targets: duplicate target_id", {"family": family}
+            )
         seen.add(target.target_id)
     return targets
 
@@ -134,7 +145,11 @@ def _validate_target_list(targets: list[Any], family: str) -> list[Any]:
 # --------------------------------------------------------------------------- #
 # Sub-configuration models (COLLECTOR-V2-REFACTOR.md §9)
 # --------------------------------------------------------------------------- #
-class BackendConfig(BaseModel):
+class _ConfigSection(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class BackendConfig(_ConfigSection):
     url: str = "https://hub.internal:4317"
     pki_dir: str = "/var/lib/analyselaptop/pki"
     retry_max: int = Field(default=10, ge=0)
@@ -154,7 +169,7 @@ class BackendConfig(BaseModel):
         return f"{base}/renew"
 
 
-class WifiConfig(BaseModel):
+class WifiConfig(_ConfigSection):
     """Wi-Fi link health for one interface (#37). Opt-in: most collectors
     are wired, and a check against a missing `wlan0` would only fail."""
 
@@ -170,20 +185,25 @@ class WifiConfig(BaseModel):
         return validate_interface(value)
 
 
-class BcastMcastConfig(BaseModel):
+class BcastMcastConfig(_ConfigSection):
     enabled: bool = True
     interface: str = "eth0"
     window_s: int = Field(default=30, gt=0)
     top_n: int = Field(default=10, ge=1)
     interval_s: int = Field(default=300, gt=0)
 
+    @field_validator("interface")
+    @classmethod
+    def _validate_interface(cls, value: str) -> str:
+        return validate_interface(value)
 
-class EbpfConfig(BaseModel):
+
+class EbpfConfig(_ConfigSection):
     enabled: bool = True  # auto-disabled at runtime if the bcc import fails
     flow_track: bool = True
 
 
-class IcmpTarget(BaseModel):
+class IcmpTarget(_ConfigSection):
     """A single ICMP probe target. `target_id` (not `host`) is the only
     identifier that may ever reach a metric label — see METRICS.md."""
 
@@ -205,7 +225,7 @@ MTR_MAX_TARGETS = 8
 MTR_MAX_HOPS = 32
 
 
-class MtrConfig(BaseModel):
+class MtrConfig(_ConfigSection):
     """Hop tracing (#38). Targets use the ICMP target shape, so only the
     operator's `target_id` (never the host) can become a label; the hop
     *index* is the per-hop label, bounded by `max_hops`. Together the caps
@@ -227,7 +247,7 @@ class MtrConfig(BaseModel):
         return _validate_target_list(value, "mtr")
 
 
-class IcmpConfig(BaseModel):
+class IcmpConfig(_ConfigSection):
     enabled: bool = True
     targets: list[IcmpTarget] = Field(default_factory=list)
     interval_s: int = Field(default=10, gt=0)
@@ -244,7 +264,7 @@ class IcmpConfig(BaseModel):
         return _validate_finite_timeout(value)
 
 
-class TcpTarget(BaseModel):
+class TcpTarget(_ConfigSection):
     target_id: str
     host: str
     port: int = Field(ge=1, le=65535)
@@ -260,7 +280,7 @@ class TcpTarget(BaseModel):
         return _validate_host(value)
 
 
-class TcpConfig(BaseModel):
+class TcpConfig(_ConfigSection):
     enabled: bool = True
     targets: list[TcpTarget] = Field(default_factory=list)
     interval_s: int = Field(default=30, gt=0)
@@ -277,7 +297,7 @@ class TcpConfig(BaseModel):
         return _validate_finite_timeout(value)
 
 
-class HttpTarget(BaseModel):
+class HttpTarget(_ConfigSection):
     target_id: str
     url: str
 
@@ -292,7 +312,7 @@ class HttpTarget(BaseModel):
         return _validate_target_url(value)
 
 
-class HttpConfig(BaseModel):
+class HttpConfig(_ConfigSection):
     enabled: bool = True
     targets: list[HttpTarget] = Field(default_factory=list)
     interval_s: int = Field(default=30, gt=0)
@@ -310,7 +330,7 @@ class HttpConfig(BaseModel):
         return _validate_finite_timeout(value)
 
 
-class DnsTarget(BaseModel):
+class DnsTarget(_ConfigSection):
     target_id: str
     hostname: str
 
@@ -325,7 +345,7 @@ class DnsTarget(BaseModel):
         return _validate_host(value)
 
 
-class DnsConfig(BaseModel):
+class DnsConfig(_ConfigSection):
     enabled: bool = True
     targets: list[DnsTarget] = Field(default_factory=list)
     record_types: list[str] = Field(default_factory=lambda: ["A"])
@@ -355,7 +375,7 @@ class DnsConfig(BaseModel):
         return _validate_finite_timeout(value)
 
 
-class LatencyTarget(BaseModel):
+class LatencyTarget(_ConfigSection):
     target_id: str
     host: str
 
@@ -370,7 +390,7 @@ class LatencyTarget(BaseModel):
         return _validate_icmp_host(value)
 
 
-class LatencyConfig(BaseModel):
+class LatencyConfig(_ConfigSection):
     """RTT/jitter burst probing. Separate from `IcmpConfig` and disabled by
     default (Q-4's resolution, the former coordination ledger (git history)) — sharing
     ICMP's target list would silently multiply packet volume on every
@@ -406,16 +426,20 @@ _MAX_HOST_INTERFACES = 8
 
 def _validate_unique_ids(targets: list[Any], family: str, cap: int) -> list[Any]:
     if len(targets) > cap:
-        raise ValueError(f"host {family}: at most {cap} allowed, got {len(targets)}")
+        raise PydanticCustomError(
+            "target_limit", "host {family}: at most {cap} allowed", {"family": family, "cap": cap}
+        )
     seen: set[str] = set()
     for target in targets:
         if target.target_id in seen:
-            raise ValueError(f"host {family}: duplicate target_id {target.target_id!r}")
+            raise PydanticCustomError(
+                "duplicate_target_id", "host {family}: duplicate target_id", {"family": family}
+            )
         seen.add(target.target_id)
     return targets
 
 
-class HostDiskTarget(BaseModel):
+class HostDiskTarget(_ConfigSection):
     """One mount whose used ratio is reported under `target_id` (issue #50)."""
 
     target_id: str
@@ -432,7 +456,7 @@ class HostDiskTarget(BaseModel):
         return validate_mount_path(value)
 
 
-class HostProcessTarget(BaseModel):
+class HostProcessTarget(_ConfigSection):
     target_id: str
     process_name: str
 
@@ -447,7 +471,7 @@ class HostProcessTarget(BaseModel):
         return validate_process_name(value)
 
 
-class HostServiceTarget(BaseModel):
+class HostServiceTarget(_ConfigSection):
     target_id: str
     service_name: str
 
@@ -466,7 +490,7 @@ def _default_disks() -> list[HostDiskTarget]:
     return [HostDiskTarget(target_id="root", path="/")]
 
 
-class HostConfig(BaseModel):
+class HostConfig(_ConfigSection):
     """Host vitals. `enabled` is the family switch; each sub-family has its
     own flag or list, and a disabled or empty sub-family constructs no check.
 
@@ -494,11 +518,12 @@ class HostConfig(BaseModel):
     @classmethod
     def _validate_interfaces(cls, value: list[str]) -> list[str]:
         if len(value) > _MAX_HOST_INTERFACES:
-            raise ValueError(
-                f"host interfaces: at most {_MAX_HOST_INTERFACES} allowed, got {len(value)}"
+            raise PydanticCustomError(
+                "target_limit", "host interfaces: at most {cap} allowed",
+                {"cap": _MAX_HOST_INTERFACES},
             )
         if len(set(value)) != len(value):
-            raise ValueError("host interfaces: duplicate interface name")
+            raise PydanticCustomError("duplicate_interface", "duplicate interface name")
         return [validate_interface(interface) for interface in value]
 
     @field_validator("processes")
@@ -531,7 +556,7 @@ HOT_MAX_WINDOW_S = 60 * 60
 HOT_MAX_MAP_BYTES = 256 * 1024 * 1024
 
 
-class HotBufferConfig(BaseModel):
+class HotBufferConfig(_ConfigSection):
     """The local recent-sample window (#35): the last `window_s` of exported
     data points, for on-site recall without the hub. Not a delivery path —
     outage durability is the spool's job."""
@@ -543,7 +568,7 @@ class HotBufferConfig(BaseModel):
     max_records: int = Field(default=200_000, gt=0)
 
 
-class SpoolConfig(BaseModel):
+class SpoolConfig(_ConfigSection):
     """Failed OTLP exports are written here and replayed oldest-first.
 
     `path` defaults to `<data_dir>/spool/metrics.sqlite3`. Retry pacing reuses
@@ -579,14 +604,8 @@ class _YamlSettingsSource(PydanticBaseSettingsSource):
     def __init__(self, settings_cls: type[BaseSettings], path: Path | None) -> None:
         super().__init__(settings_cls)
         self._data: dict[str, Any] = {}
-        if path and path.is_file():
-            try:
-                loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-            except yaml.YAMLError as exc:
-                raise ConfigError(f"{path}: invalid YAML: {exc}") from exc
-            if not isinstance(loaded, dict):
-                raise ConfigError(f"{path}: top-level YAML must be a mapping")
-            self._data = loaded
+        if path is not None:
+            self._data = _read_yaml(path, settings_cls)
 
     def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
         return self._data.get(field_name), field_name, False
@@ -595,9 +614,50 @@ class _YamlSettingsSource(PydanticBaseSettingsSource):
         return self._data
 
 
-# The YAML path is stashed at module scope so settings_customise_sources (a
-# classmethod pydantic calls with no access to our kwargs) can reach it.
-_yaml_path: Path | None = None  # pylint: disable=invalid-name
+# The settings source hook is a classmethod. Scope the input to each load so
+# overlapping loads (such as a reload running off the event loop) stay isolated.
+_yaml_input: ContextVar[tuple[Path | None, bool]] = ContextVar("yaml_input", default=(None, False))
+
+
+class _SettingsLoader(yaml.SafeLoader):  # pylint: disable=too-many-ancestors
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        keys: set[str] = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str):
+                raise ConfigError("YAML configuration keys must be strings")
+            if key in keys:
+                raise ConfigError("YAML configuration contains a duplicate key")
+            keys.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+def _read_yaml(path: Path, settings_cls: type[BaseSettings]) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if _yaml_input.get()[1]:
+            raise ConfigError("configured YAML file disappeared") from None
+        return {}
+    except (OSError, UnicodeError):
+        raise ConfigError("cannot read configured YAML file") from None
+    try:
+        loader = _SettingsLoader(text)
+        try:
+            loaded = loader.get_single_data()
+        finally:
+            loader.dispose()
+    except (yaml.YAMLError, RecursionError, ValueError):
+        raise ConfigError("invalid YAML configuration") from None
+    if loaded is None:
+        return {}
+    if not isinstance(loaded, dict):
+        raise ConfigError("top-level YAML must be a mapping")
+    if loaded.keys() - settings_cls.model_fields.keys():
+        raise ConfigError("YAML configuration contains unknown top-level fields")
+    return loaded
 
 
 class CollectorSettings(BaseSettings):
@@ -640,6 +700,7 @@ class CollectorSettings(BaseSettings):
         env_file=".env",
         env_nested_delimiter="__",
         extra="ignore",
+        allow_inf_nan=False,
     )
 
     def hot_path(self) -> str:
@@ -655,18 +716,28 @@ class CollectorSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_spool_paths(self) -> CollectorSettings:
-        if (
-            self.events_enabled
-            and Path(self.event_spool_path()).resolve() == Path(self.spool_path()).resolve()
-        ):
-            # A top-level Pydantic error can include the enrollment input.
-            raise ConfigError("event and metric spool paths must differ")
+        if self.events_enabled:
+            try:
+                event_path = Path(self.event_spool_path()).resolve()
+                metric_path = Path(self.spool_path()).resolve()
+            except (OSError, RuntimeError, ValueError):
+                raise ConfigError("cannot resolve event and metric spool paths") from None
+            if event_path == metric_path:
+                raise ConfigError("event and metric spool paths must differ")
         return self
 
     @field_validator("collector_id", "site_id")
     @classmethod
     def _validate_identity_fields(cls, value: str, info: ValidationInfo) -> str:
         return _validate_dns_label(value, info.field_name or "identity")
+
+    @field_validator("log_level")
+    @classmethod
+    def _validate_log_level(cls, value: str) -> str:
+        value = value.upper()
+        if value not in logging.getLevelNamesMapping():
+            raise ValueError("unknown log level")
+        return value
 
     @field_validator("scan_level_max", mode="before")
     @classmethod
@@ -704,52 +775,61 @@ class CollectorSettings(BaseSettings):
             init_settings,
             env_settings,
             dotenv_settings,
-            _YamlSettingsSource(settings_cls, _yaml_path),
+            _YamlSettingsSource(settings_cls, _yaml_input.get()[0]),
             file_secret_settings,
         )
 
 
 def load_settings(
-    config_file: str | os.PathLike[str] | None = None, **overrides: Any
+    config_file: str | os.PathLike[str] | None = None,
+    *,
+    require_config_file: bool = False,
+    **overrides: Any,
 ) -> CollectorSettings:
-    """Load and validate collector settings.
+    """Validate settings from explicit overrides, env, .env, YAML and defaults.
 
-    `config_file` (or the ``COLLECTOR_CONFIG`` env var) points at an optional
-    YAML file; env vars still override its values. `overrides` win over
-    everything and are intended for tests. Raises :class:`ConfigError` on a
-    missing required field or a validation failure so the caller can exit
-    cleanly instead of surfacing a raw pydantic traceback.
+    A selected YAML path may be absent at startup. A live reload requests
+    ``require_config_file`` so a disappeared file cannot reset live settings.
+    ConfigError messages omit config values, which may contain secrets.
     """
-    global _yaml_path  # pylint: disable=global-statement
     path = config_file or os.environ.get(CONFIG_ENV_VAR)
-    _yaml_path = Path(path) if path else None
+    token = _yaml_input.set((Path(path) if path else None, require_config_file))
     try:
         return CollectorSettings(**overrides)
     except ValidationError as exc:
-        raise ConfigError(f"invalid collector configuration:\n{exc}") from exc
+        errors = exc.errors(include_url=False, include_context=False, include_input=False)
+        reasons = []
+        for error in errors:
+            kind = error["type"]
+            # Extra field names and generic custom validator messages can
+            # contain arbitrary input. Known custom messages contain only bounds.
+            location = error["loc"][:-1] if kind == "extra_forbidden" else error["loc"]
+            field = ".".join(map(str, location)) or "settings"
+            safe_message = kind in {
+                "ipv4_only", "target_limit", "duplicate_target_id", "duplicate_interface",
+            }
+            detail = error["msg"] if safe_message else kind
+            reasons.append(f"{field}: {detail}")
+        raise ConfigError("invalid collector settings (" + "; ".join(reasons) + ")") from None
+    except (SettingsError, RecursionError):
+        raise ConfigError("cannot parse collector settings") from None
     finally:
-        _yaml_path = None
+        _yaml_input.reset(token)
 
 
-def install_sighup_reload(on_reload: Callable[[CollectorSettings], None]) -> bool:
-    """Reload settings on SIGHUP and hand the fresh object to `on_reload`.
-
-    Returns True if the handler was installed (POSIX with SIGHUP), False on
-    platforms without SIGHUP (e.g. Windows) so callers can degrade gracefully.
-    The reload reuses whatever ``COLLECTOR_CONFIG`` currently points at.
-    """
+def install_sighup_reload(request_reload: Callable[[], None]) -> Callable[[], None] | None:
+    """Schedule a reload on the event loop and return a handler cleanup."""
     if not hasattr(signal, "SIGHUP"):
-        return False
+        return None
+    loop = asyncio.get_running_loop()
+    # Windows pylint/typeshed omit SIGHUP even after the platform guard.
+    sighup = signal.SIGHUP  # type: ignore[attr-defined]  # pylint: disable=no-member
+    try:
+        loop.add_signal_handler(sighup, request_reload)
+    except NotImplementedError:
+        return None
 
-    def _handler(_signum: int, _frame: Any) -> None:
-        on_reload(load_settings())
+    def remove_handler() -> None:
+        loop.remove_signal_handler(sighup)
 
-    # On a Windows pylint run, typeshed's signal.pyi omits SIGHUP entirely
-    # (it's declared under `if sys.platform != "win32"`), and astroid does
-    # not narrow that away based on the hasattr() guard above — so pylint
-    # reports a no-member false positive on a line that is unreachable on
-    # Windows at runtime. mypy's ignore (below) already covers the
-    # equivalent type-checker gap.
-    # pylint: disable-next=no-member
-    signal.signal(signal.SIGHUP, _handler)  # type: ignore[attr-defined]
-    return True
+    return remove_handler
