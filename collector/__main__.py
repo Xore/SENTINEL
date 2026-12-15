@@ -9,7 +9,7 @@ import logging
 import signal
 import sys
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import structlog
@@ -23,6 +23,7 @@ from collector.checks.host_memory import HostMemoryCheck
 from collector.checks.host_network import HostNetworkCheck
 from collector.checks.host_process import HostProcessCheck
 from collector.checks.host_service import HostServiceCheck
+from collector.checks.metrics import CheckMetrics
 from collector.checks.net_dns import DnsCheck
 from collector.checks.net_http import HttpCheck
 from collector.checks.net_icmp import IcmpCheck
@@ -40,7 +41,7 @@ from collector.pki.renew import (
     renewal_loop,
     seconds_remaining,
 )
-from collector.scheduler import run_scheduler
+from collector.scheduler import CheckReload, run_scheduler
 from collector.store.hot import HotBuffer
 from collector.store.hot import register_metrics as register_hot_metrics
 from collector.transport.events import EventExport
@@ -416,6 +417,70 @@ def _health_monitor(settings: CollectorSettings, spool: MetricSpool | None) -> H
     )
 
 
+# Other settings are owned by process-lifetime services such as enrollment,
+# the exporter, and the queues. Reject mixed edits as one configuration.
+_LIVE_FIELDS = frozenset({
+    "scan_level_max", "max_concurrent_probes", "cpu_pool_workers",
+    "wifi", "icmp", "mtr", "tcp", "http", "dns", "latency", "host",
+})
+
+
+@dataclass
+class _RunningChecks:
+    settings: CollectorSettings
+    metrics: CheckMetrics
+    log: structlog.BoundLogger
+    health: HealthMonitor
+    publish_heartbeat: Callable[[], Awaitable[None]] | None
+    checks: list[BaseCheck] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self._activate(self.settings)
+
+    def _activate(self, settings: CollectorSettings) -> None:
+        staged = self.metrics.stage()
+        checks = _build_checks(
+            settings,
+            staged.meter,
+            self.log,
+            semaphore=asyncio.Semaphore(settings.max_concurrent_probes),
+            on_heartbeat=self.health.mark_heartbeat,
+            publish_heartbeat=self.publish_heartbeat,
+        )
+        if settings.cpu_pool_workers != self.settings.cpu_pool_workers:
+            thread_pool.configure(settings.cpu_pool_workers)
+        self.checks = checks
+        self.settings = settings
+        self.metrics.activate(staged)
+
+    async def reload(self) -> list[BaseCheck] | None:
+        try:
+            candidate = await asyncio.to_thread(load_settings, require_config_file=True)
+        except ConfigError as exc:
+            self.log.warning("config.reload_rejected", reason=str(exc))
+            return None
+
+        changed = {
+            name for name, value in candidate if value != getattr(self.settings, name)
+        }
+        if not changed:
+            return None
+        if restart_fields := changed - _LIVE_FIELDS:
+            self.log.warning("config.reload_requires_restart", fields=sorted(restart_fields))
+            return None
+
+        old_checks = self.checks
+        try:
+            self._activate(candidate)
+        except Exception as exc:
+            # Keep the old checks and observations if preparation failed.
+            self.log.warning("config.reload_rejected", error_type=type(exc).__name__)
+            return None
+        await _close_checks(old_checks, self.log)
+        self.log.info("config.reloaded", fields=sorted(changed))
+        return self.checks
+
+
 async def main(*, stop_event: asyncio.Event | None = None) -> int | None:
     """Run until stopped. Returns `RESTART_EXIT_CODE` when a renewed
     certificate needs a fresh process to load it, else `None`."""
@@ -427,8 +492,6 @@ async def main(*, stop_event: asyncio.Event | None = None) -> int | None:
 
     _configure_logging(settings.log_level)
     log = structlog.get_logger().bind(collector_id=settings.collector_id, site_id=settings.site_id)
-
-    install_sighup_reload(lambda s: log.info("config.reloaded", scan_level_max=s.scan_level_max))
 
     # Finish or discard a certificate swap a crash interrupted, before
     # anything reads the PKI directory.
@@ -443,19 +506,19 @@ async def main(*, stop_event: asyncio.Event | None = None) -> int | None:
     health = _health_monitor(settings, export.spool)
     health.register_metrics(meter)
 
-    semaphore = asyncio.Semaphore(settings.max_concurrent_probes)
-    checks = _build_checks(
+    running = _RunningChecks(
         settings,
-        meter,
+        CheckMetrics(meter),
         log,
-        semaphore=semaphore,
-        on_heartbeat=health.mark_heartbeat,
-        publish_heartbeat=export.events.publish_heartbeat if export.events is not None else None,
+        health,
+        export.events.publish_heartbeat if export.events is not None else None,
     )
 
     if stop_event is None:
         stop_event = asyncio.Event()
     _install_shutdown_signals(stop_event)
+    reload = CheckReload(running.reload)
+    remove_reload_handler = install_sighup_reload(reload.requested.set)
     stop = stop_event
     restart_requested = False
 
@@ -469,11 +532,12 @@ async def main(*, stop_event: asyncio.Event | None = None) -> int | None:
         async with asyncio.TaskGroup() as tg:
             tg.create_task(
                 run_scheduler(
-                    checks,
+                    running.checks,
                     cycle_s=SCHEDULER_CYCLE_S,
                     stop_event=stop_event,
                     meter=meter,
                     on_cycle=health.record_cycle,
+                    reload=reload,
                 ),
                 name="scheduler",
             )
@@ -487,7 +551,9 @@ async def main(*, stop_event: asyncio.Event | None = None) -> int | None:
             if export.events is not None:
                 tg.create_task(export.events.run(stop_event=stop_event), name="event_replay")
     finally:
-        await _close_checks(checks, log)
+        if remove_reload_handler is not None:
+            remove_reload_handler()
+        await _close_checks(running.checks, log)
         await export.close()
         thread_pool.shutdown()
         log.info("collector.shutdown")

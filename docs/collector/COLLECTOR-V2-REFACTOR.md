@@ -306,58 +306,43 @@ All other dependencies are bundled by PyInstaller into the single-file executabl
 
 ---
 
-## 9. Config Schema (`config.py`)
+## 9. Collector configuration (COL-01)
 
-```python
-# collector/config.py
-from pydantic import BaseModel, Field
-from pydantic_settings import BaseSettings
-from typing import Literal
+[`CollectorSettings`](../../collector/config.py) and its nested models are
+the schema for the collector. Resolve settings in this order, highest first:
+explicit overrides, process environment, `.env`, the YAML file selected by
+`COLLECTOR_CONFIG`, then defaults. A nested environment name such as
+`HTTP__TIMEOUT_S` overrides the corresponding YAML field. YAML keys must
+be strings. Duplicate keys, unknown settings in YAML and invalid values
+are rejected. To inspect the fields, types and bounds from a checkout with
+the collector dependencies installed, run from the repository root:
 
-class BackendConfig(BaseModel):
-    url: str = "https://hub.internal:4317"
-    pki_dir: str = "/var/lib/analyselaptop/pki"
-    retry_max: int = 10
-    retry_backoff_s: float = 2.0
-
-class WifiConfig(BaseModel):
-    enabled: bool = True
-    interface: str = "wlan0"
-    scan_interval_s: int = 60
-    ap_change_alert: bool = True
-
-class MtrConfig(BaseModel):
-    enabled: bool = True
-    targets: list[str] = []
-    max_hops: int = 30
-    probes_per_hop: int = 3
-    interval_s: int = 300
-
-class BcastMcastConfig(BaseModel):
-    enabled: bool = True
-    interface: str = "eth0"
-    window_s: int = 30
-    top_n: int = 10
-    interval_s: int = 300
-
-class EbpfConfig(BaseModel):
-    enabled: bool = True  # auto-disabled if bcc import fails
-    flow_track: bool = True
-
-class CollectorSettings(BaseSettings):
-    collector_id: str
-    site_id: str = "default"
-    scan_level_max: Literal[1, 2, 3] = 2
-    backend: BackendConfig = BackendConfig()
-    wifi: WifiConfig = WifiConfig()
-    mtr: MtrConfig = MtrConfig()
-    bcast_mcast: BcastMcastConfig = BcastMcastConfig()
-    ebpf: EbpfConfig = EbpfConfig()
-    log_level: str = "INFO"
-    data_dir: str = "/var/lib/analyselaptop/data"
-
-    model_config = {"env_file": ".env", "env_nested_delimiter": "__"}
+```bash
+python -c 'import json; from collector.config import CollectorSettings; print(json.dumps(CollectorSettings.model_json_schema(), indent=2))'
 ```
+
+| Setting group | How changes take effect |
+| --- | --- |
+| `scan_level_max`, `max_concurrent_probes`, `cpu_pool_workers` | Live reload |
+| `wifi`, `icmp`, `mtr`, `tcp`, `http`, `dns`, `latency`, `host` | Live reload |
+| `collector_id`, `site_id`, `backend`, `data_dir`, `events_enabled`, `spool`, `hot`, `log_level` | Process restart |
+| `bcast_mcast`, `ebpf` | Reserved in the schema for future runtime wiring |
+
+On POSIX, replace the YAML file atomically and send `SIGHUP` to the collector
+process. The running scheduler finishes its current check batch, validates
+and prepares the new check set, then swaps it in together with its gauges.
+New probe targets and settings take effect on the next batch. The collector
+keeps the previous configuration if the file disappears or fails parsing or
+validation, a replacement check cannot be prepared, or the effective edit
+also changes a setting that requires a restart. Reloads report the names of
+changed fields or a sanitized error in the collector log. On Windows, restart
+the process to apply changes.
+
+The collector CI suite exercises layer precedence in
+[`test_config.py`](../../collector/tests/test_config.py) and the running
+scheduler's valid and rejected reloads in
+[`test_main.py`](../../collector/tests/test_main.py). The requirement and
+review record are tracked in [#70](https://github.com/Xore/SENTINEL/issues/70).
 
 ---
 

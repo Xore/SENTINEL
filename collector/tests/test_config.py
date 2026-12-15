@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import signal
 
 import pytest
@@ -387,6 +388,52 @@ wifi:
         with pytest.raises(ConfigError):
             load_settings(p, collector_id="c")
 
+    def test_full_precedence_and_nested_merge(self, tmp_path, monkeypatch):
+        path = self._write(tmp_path, "collector_id: yaml-node\nwifi: {interface: wlan9}\n")
+        (tmp_path / ".env").write_text(
+            "WIFI__ENABLED=true\nSITE_ID=from-dotenv\n", encoding="utf-8"
+        )
+        monkeypatch.setenv("WIFI__ENABLED", "false")
+
+        settings = load_settings(path, site_id="explicit")
+        assert settings.collector_id == "yaml-node"
+        assert settings.site_id == "explicit"
+        assert settings.wifi.interface == "wlan9"
+        assert settings.wifi.enabled is False
+        assert settings.wifi.scan_interval_s == 60
+        assert load_settings(path).site_id == "from-dotenv"
+
+    @pytest.mark.parametrize("content", [
+        "[]", "false", "unrecognized: true", "wifi: {enabledd: true}",
+        "host: {cpu: true, cpu: false}", "site_id: \x00", "scan_level_max: !!int invalid",
+    ])
+    def test_reload_rejects_malformed_or_unknown_yaml(self, tmp_path, content):
+        path = self._write(tmp_path, content)
+        with pytest.raises(ConfigError):
+            load_settings(path, require_config_file=True, collector_id="c")
+
+    def test_reload_rejects_a_missing_yaml_file(self, tmp_path):
+        with pytest.raises(ConfigError, match="disappeared"):
+            load_settings(tmp_path / "missing.yaml", require_config_file=True, collector_id="c")
+
+    def test_error_does_not_repeat_input_or_include_chained_exception(self, tmp_path, monkeypatch):
+        token = "fixture-value-for-redaction"
+        monkeypatch.setenv("HTTP__TARGETS", f"[{token}]")
+        path = self._write(tmp_path, "collector_id: yaml-node\n")
+        with pytest.raises(ConfigError) as invalid_env:
+            load_settings(path)
+        monkeypatch.delenv("HTTP__TARGETS")
+        path.write_text(f"backend: {{bootstrap_token: [{token}]}}", encoding="utf-8")
+        with pytest.raises(ConfigError) as invalid_value:
+            load_settings(path, collector_id="c")
+        path.write_text(f"backend: {{bootstrap_token: [{token}]", encoding="utf-8")
+        with pytest.raises(ConfigError) as invalid_yaml:
+            load_settings(path, collector_id="c")
+
+        for result in (invalid_env, invalid_value, invalid_yaml):
+            assert token not in str(result.value)
+            assert result.value.__suppress_context__
+
     def test_yaml_path_not_leaked_after_load(self, tmp_path):
         # After a load with a YAML file, a later default load must not still
         # see it (module-level path must be reset).
@@ -398,12 +445,15 @@ wifi:
 
 class TestSighup:
     @pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="POSIX only")
-    def test_sighup_installs_on_posix(self):
-        assert install_sighup_reload(lambda s: None) is True
+    async def test_sighup_installs_and_removes_handler(self):
+        event = asyncio.Event()
+        remove_handler = install_sighup_reload(event.set)
+        assert remove_handler is not None
+        remove_handler()
 
     @pytest.mark.skipif(hasattr(signal, "SIGHUP"), reason="non-POSIX only")
-    def test_sighup_noop_without_signal(self):
-        assert install_sighup_reload(lambda s: None) is False
+    async def test_sighup_noop_without_signal(self):
+        assert install_sighup_reload(lambda: None) is None
 
 
 def test_settings_is_basesettings():

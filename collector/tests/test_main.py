@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
 from pathlib import Path
 
 import pytest
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 import collector.__main__ as main_module
 from collector.__main__ import main
@@ -17,6 +21,7 @@ from collector.checks.host_memory import HostMemoryCheck
 from collector.checks.host_network import HostNetworkCheck
 from collector.checks.host_process import HostProcessCheck
 from collector.checks.host_service import HostServiceCheck
+from collector.checks.metrics import CheckMetrics
 from collector.checks.net_dns import DnsCheck
 from collector.checks.net_http import HttpCheck
 from collector.checks.net_icmp import IcmpCheck
@@ -299,6 +304,116 @@ async def test_main_closes_heartbeat_check_on_shutdown(monkeypatch, enrolled_pki
 
     assert len(close_calls) == 1
     assert isinstance(close_calls[0], heartbeat_check_cls)
+
+
+async def test_live_reload_updates_checks_and_retains_last_valid_config(
+    monkeypatch, enrolled_pki_dir, tmp_path, capsys
+):
+    monkeypatch.setenv("COLLECTOR_CONFIG", str(tmp_path / "collector.yaml"))
+    monkeypatch.setenv("BACKEND__PKI_DIR", str(enrolled_pki_dir))
+    monkeypatch.setattr(main_module, "SCHEDULER_CYCLE_S", 0.02)
+    monkeypatch.setattr(main_module, "build_meter_provider", lambda *_a, **_kw: MeterProvider())
+    observed: asyncio.Queue[tuple[str, float, str]] = asyncio.Queue()
+    shutdown = asyncio.Event()
+    windows_reload = None
+    reload_finished = asyncio.Event()
+    original_reload = main_module._RunningChecks.reload  # pylint: disable=protected-access
+
+    def replace_config(target, timeout, site="site-a"):
+        update = tmp_path / "collector.tmp"
+        update.write_text(
+            f"collector_id: node-1\nsite_id: {site}\n"
+            f"host: {{enabled: false}}\nspool: {{enabled: false}}\nhot: {{enabled: false}}\n"
+            f"http:\n  interval_s: 1\n  timeout_s: {timeout}\n  targets:\n"
+            f"    - {{target_id: {target}, url: 'https://local.test/health'}}\n",
+            encoding="utf-8",
+        )
+        update.replace(tmp_path / "collector.yaml")
+
+    async def run(check):
+        observed.put_nowait(
+            (check.target.target_id, check.config.http.timeout_s, check.config.site_id)
+        )
+        return CheckResult(ok=True)
+
+    def install_for_windows(callback):
+        nonlocal windows_reload
+        windows_reload = callback
+
+    async def reload_with_notification(checks):
+        result = await original_reload(checks)
+        reload_finished.set()
+        return result
+
+    async def request_reload(event):
+        reload_finished.clear()
+        if sighup := getattr(signal, "SIGHUP", None):
+            os.kill(os.getpid(), sighup)
+        else:
+            assert windows_reload is not None
+            windows_reload()
+        await asyncio.wait_for(reload_finished.wait(), 5)
+        assert event in capsys.readouterr().out
+
+    if not hasattr(signal, "SIGHUP"):
+        monkeypatch.setattr(main_module, "install_sighup_reload", install_for_windows)
+    monkeypatch.setattr(HttpCheck, "run", run)
+    # pylint: disable-next=protected-access
+    monkeypatch.setattr(main_module._RunningChecks, "reload", reload_with_notification)
+    replace_config("old-target", 2)
+    running = asyncio.create_task(main(stop_event=shutdown))
+    try:
+        assert await asyncio.wait_for(observed.get(), 5) == ("old-target", 2, "site-a")
+        replace_config("new-target", 4)
+        await request_reload('"config.reloaded"')
+        assert await asyncio.wait_for(observed.get(), 5) == ("new-target", 4, "site-a")
+
+        replace_config("invalid-target", 0)
+        await request_reload('"config.reload_rejected"')
+        assert await asyncio.wait_for(observed.get(), 5) == ("new-target", 4, "site-a")
+
+        replace_config("restart-target", 3, site="different-site")
+        await request_reload('"config.reload_requires_restart"')
+        assert await asyncio.wait_for(observed.get(), 5) == ("new-target", 4, "site-a")
+    finally:
+        shutdown.set()
+        await asyncio.wait_for(running, 5)
+
+
+def test_reloadable_check_gauges_only_observe_current_checks():
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    metrics = CheckMetrics(provider.get_meter("test-collector"))
+
+    def collect():
+        data = reader.get_metrics_data()
+        if data is None:
+            return {}
+        return {
+            point.attributes["target_id"]: point.value
+            for resource in data.resource_metrics
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+            for point in metric.data.data_points
+        }
+
+    try:
+        initial = metrics.stage()
+        initial.create_gauge("reading").set(1, {"target_id": "old"})
+        metrics.activate(initial)
+        assert collect() == {"old": 1}
+
+        replacement = metrics.stage()
+        new_gauge = replacement.create_gauge("reading")
+        new_gauge.set(2, {"target_id": "new-a"})
+        new_gauge.set(3, {"target_id": "new-b"})
+        assert collect() == {"old": 1}
+        metrics.activate(replacement)
+        assert collect() == {"new-a": 2, "new-b": 3}
+        metrics.activate(metrics.stage())
+        assert not collect()
+    finally:
+        provider.shutdown()
 
 
 class TestBuildChecks:

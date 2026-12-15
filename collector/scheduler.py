@@ -20,7 +20,7 @@ import contextlib
 import heapq
 import math
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
 import structlog
@@ -181,6 +181,46 @@ async def _run_batch_or_stop(
         await batch_task
 
 
+@dataclass
+class CheckReload:
+    """Apply a pending check configuration only between completed batches."""
+
+    apply: Callable[[], Awaitable[Sequence[BaseCheck] | None]]
+    requested: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+def _checks_heap(checks: Sequence[BaseCheck], cycle_s: float) -> list[CheckTask]:
+    now = time.monotonic()
+    heap = [
+        CheckTask(
+            next_run_at=now,
+            priority=i,
+            check=check,
+            interval_s=getattr(check, "interval_s", cycle_s),
+        )
+        for i, check in enumerate(checks)
+        if check.is_enabled()
+    ]
+    heapq.heapify(heap)
+    return heap
+
+
+async def _wait_for_cycle(
+    delay: float, stop_event: asyncio.Event | None, reload: CheckReload | None
+) -> None:
+    events = [event for event in (stop_event, reload.requested if reload else None) if event]
+    if not events or delay <= 0:
+        await asyncio.sleep(delay)
+        return
+    waiters = [asyncio.create_task(event.wait()) for event in events]
+    try:
+        await asyncio.wait(waiters, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for waiter in waiters:
+            waiter.cancel()
+        await asyncio.gather(*waiters, return_exceptions=True)
+
+
 async def run_scheduler(
     checks: Sequence[BaseCheck],
     *,
@@ -189,6 +229,7 @@ async def run_scheduler(
     stop_event: asyncio.Event | None = None,
     meter: Meter | None = None,
     on_cycle: Callable[[float], None] | None = None,
+    reload: CheckReload | None = None,
 ) -> None:
     """Main scheduler loop.
 
@@ -210,20 +251,16 @@ async def run_scheduler(
         raise ValueError(f"check_timeout_s must be positive and finite, got {check_timeout_s!r}")
 
     metrics = _SchedulerMetrics(meter)
-    now = time.monotonic()
-    heap: list[CheckTask] = [
-        CheckTask(
-            next_run_at=now,
-            priority=i,
-            check=c,
-            interval_s=getattr(c, "interval_s", cycle_s),
-        )
-        for i, c in enumerate(checks)
-        if c.is_enabled()
-    ]
-    heapq.heapify(heap)
+    heap = _checks_heap(checks, cycle_s)
 
     while stop_event is None or not stop_event.is_set():
+        if reload is not None and reload.requested.is_set():
+            reload.requested.clear()
+            replacement = await reload.apply()
+            if stop_event is not None and stop_event.is_set():
+                break
+            if replacement is not None:
+                heap = _checks_heap(replacement, cycle_s)
         cycle_start = time.monotonic()
         due: list[CheckTask] = []
 
@@ -245,10 +282,4 @@ async def run_scheduler(
             on_cycle(elapsed)
         log.debug("scheduler.cycle", checks_run=len(due), elapsed_ms=round(elapsed * 1000, 1))
 
-        if stop_event is None:
-            await asyncio.sleep(sleep_for)
-            continue
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=sleep_for)
-        except TimeoutError:
-            pass
+        await _wait_for_cycle(sleep_for, stop_event, reload)
