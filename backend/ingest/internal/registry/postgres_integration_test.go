@@ -158,14 +158,28 @@ func TestConcurrentEventStorage(t *testing.T) {
 		OccurredAt: time.Now(), ObservedAt: time.Now(), Payload: []byte(`{"opaque":"\u0000"}`),
 		ContentSHA256: strings.Repeat("a", 64),
 	}
+	start := make(chan struct{})
 	results := make(chan error, 8)
 	for i := 0; i < cap(results); i++ {
-		go func() { results <- r.StoreEvent(ctx, e, true) }()
+		go func() {
+			<-start
+			results <- r.StoreEvent(ctx, e, true)
+		}()
 	}
+	close(start)
 	for i := 0; i < cap(results); i++ {
 		if err := <-results; err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Reusing the key with a different event ID is a conflict even when the
+	// content matches. The audit entry must point to the existing event.
+	reused := *e
+	if err := r.pool.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&reused.EventID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StoreEvent(ctx, &reused, false); !errors.Is(err, ingest.ErrEventConflict) {
+		t.Fatalf("reused idempotency key: %v", err)
 	}
 	e.ContentSHA256 = strings.Repeat("b", 64)
 	if err := r.StoreEvent(ctx, e, false); !errors.Is(err, ingest.ErrEventConflict) {
@@ -183,7 +197,7 @@ func TestConcurrentEventStorage(t *testing.T) {
 			t.Fatalf("independent scope %v: %v", scope, err)
 		}
 	}
-	var stored, accepted, audited int
+	var stored, accepted, hashAudits, keyAudits, reusedStored int
 	err = r.pool.QueryRow(ctx, `
 		SELECT
 			(SELECT count(*) FROM durable_events
@@ -192,12 +206,17 @@ func TestConcurrentEventStorage(t *testing.T) {
 			 WHERE event_id=$1 AND NOT quarantined AND encode(content_sha256,'hex')=$3
 			   AND correlation_id=$1 AND producer->>'service'='probe'),
 			(SELECT count(*) FROM event_hash_conflicts
-			 WHERE event_id=$1 AND encode(attempted_sha256,'hex')=$3)`,
-		id, strings.Repeat("a", 64), e.ContentSHA256).Scan(&stored, &accepted, &audited)
+			 WHERE event_id=$1 AND encode(attempted_sha256,'hex')=$3),
+			(SELECT count(*) FROM event_hash_conflicts
+			 WHERE event_id=$1 AND encode(attempted_sha256,'hex')=$2),
+			(SELECT count(*) FROM durable_events WHERE event_id=$4)`,
+		id, reused.ContentSHA256, e.ContentSHA256, reused.EventID).
+		Scan(&stored, &accepted, &hashAudits, &keyAudits, &reusedStored)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored != 1 || accepted != 2 || audited != 1 {
-		t.Fatalf("quarantined %d, accepted %d, audited %d", stored, accepted, audited)
+	if stored != 1 || accepted != 2 || hashAudits != 1 || keyAudits != 1 || reusedStored != 0 {
+		t.Fatalf("quarantined %d, accepted %d, hash conflicts %d, key conflicts %d, rejected event rows %d",
+			stored, accepted, hashAudits, keyAudits, reusedStored)
 	}
 }
