@@ -38,17 +38,20 @@ jobs:
       BACKEND__ENROLL_URL: https://localhost:8443/api/pki/enroll
       BACKEND__BOOTSTRAP_TOKEN: dev-only-bootstrap-token
       SENTINEL_DEV_API_JWT_SECRET: dev-only-api-jwt-secret-0123456789
-      HTTP__TARGETS: >-
-        [{"target_id":"ci-http","url":"http://127.0.0.1:18080/health?token=c2-03-storage-secret"}]
       HTTP__INTERVAL_S: "1"
       HTTP__TIMEOUT_S: "2"
       OTEL_METRIC_EXPORT_INTERVAL: "2000"
     steps:
-      # The fixture HTTP target carries a token in its query string; mask it
-      # so it never appears in job logs (#234).
-      - name: Mask fixture HTTP target token
+      - name: Configure masked HTTP target fixture
         shell: bash
-        run: echo "::add-mask::c2-03-storage-secret"
+        run: |
+          set -euo pipefail
+          token="$(openssl rand -hex 16)"
+          printf '::add-mask::%s\n' "${token}"
+          {
+            printf 'HTTP_FIXTURE_TOKEN=%s\n' "${token}"
+            printf 'HTTP__TARGETS=[{"target_id":"ci-http","url":"http://127.0.0.1:18080/health?token=%s"}]\n' "${token}"
+          } >>"${GITHUB_ENV}"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,7 +110,8 @@ jobs:
           heartbeat_result="${RUNNER_TEMP}/vm-heartbeat-query.json"
           probe_result="${RUNNER_TEMP}/vm-http-query.json"
           target_log="${RUNNER_TEMP}/http-target.log"
-          target_url='http://127.0.0.1:18080/health?token=c2-03-storage-secret'
+          target_url="http://127.0.0.1:18080/health?token=${HTTP_FIXTURE_TOKEN}"
+          printf 'COLLECTOR_METRICS_START=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >>"${GITHUB_ENV}"
 
           printf 'ok\n' >"${RUNNER_TEMP}/health"
           python -m http.server 18080 --bind 127.0.0.1 \
@@ -149,6 +153,7 @@ jobs:
                 http://localhost:8428/api/v1/query \
               && python - "${heartbeat_result}" "${probe_result}" "${target_url}" <<'PY'
           import json
+          import os
           import sys
 
           heartbeat = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -177,11 +182,11 @@ jobs:
           if {"target", "url", "http.url"} & metric.keys():
               raise SystemExit(f"raw target label reached storage: {metric}")
           rendered = json.dumps(probe, sort_keys=True)
-          if "c2-03-storage-secret" in rendered or sys.argv[3] in rendered:
+          if os.environ["HTTP_FIXTURE_TOKEN"] in rendered or sys.argv[3] in rendered:
               raise SystemExit("raw HTTP target reached storage")
           PY
             then
-              if grep --fixed-strings --quiet 'c2-03-storage-secret' "${collector_log}" \
+              if grep --fixed-strings --quiet "${HTTP_FIXTURE_TOKEN}" "${collector_log}" \
                 || grep --fixed-strings --quiet "${target_url}" "${collector_log}"; then
                 echo "raw HTTP target leaked into collector logs"
                 cat "${collector_log}"
@@ -264,28 +269,32 @@ jobs:
               raise SystemExit(f"expected one collector with last_seen, got: {payload}")
           PY
 
-          range_start="$(date -u -d '5 minutes ago' '+%Y-%m-%dT%H:%M:%SZ')"
-          range_end="$(date -u -d '30 seconds' '+%Y-%m-%dT%H:%M:%SZ')"
+          # Include this collector run. Advance the end so samples can age
+          # past VictoriaMetrics' default 30-second query latency offset.
+          range_start="${COLLECTOR_METRICS_START}"
+          range_step=10
+          deadline=$((SECONDS + 60))
           metrics_ready=false
-          for _ in $(seq 1 10); do
-            curl --fail --silent --show-error --get \
+          while (( SECONDS < deadline )); do
+            range_end="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            curl --fail --silent --show-error --max-time 5 --get \
               -H "Authorization: Bearer ${authorized_token}" \
               --data-urlencode "metric=sentinel_collector_heartbeat_total" \
               --data-urlencode "site_id=site-a" \
               --data-urlencode "collector_id=dev-node-1" \
               --data-urlencode "start=${range_start}" \
               --data-urlencode "end=${range_end}" \
-              --data-urlencode "step=30" \
+              --data-urlencode "step=${range_step}" \
               -o "${RUNNER_TEMP}/api-metrics-range.json" \
               http://localhost:8080/api/v1/metrics/range
-            curl --fail --silent --show-error --get \
+            curl --fail --silent --show-error --max-time 5 --get \
               -H "Authorization: Bearer ${authorized_token}" \
               --data-urlencode "metric=sentinel_collector_http_response_seconds_count" \
               --data-urlencode "site_id=site-a" \
               --data-urlencode "collector_id=dev-node-1" \
               --data-urlencode "start=${range_start}" \
               --data-urlencode "end=${range_end}" \
-              --data-urlencode "step=30" \
+              --data-urlencode "step=${range_step}" \
               -o "${RUNNER_TEMP}/api-http-metrics-range.json" \
               http://localhost:8080/api/v1/metrics/range
             if python - \
@@ -298,7 +307,7 @@ jobs:
               payload = json.load(open(path, encoding="utf-8"))
               if (
                   payload.get("data", {}).get("result_type") != "matrix"
-                  or not payload.get("data", {}).get("result")
+                  or not any(series.get("values") for series in payload["data"].get("result", []))
               ):
                   raise SystemExit(1)
           PY
@@ -309,9 +318,16 @@ jobs:
             sleep 2
           done
           if [[ "${metrics_ready}" != true ]]; then
-            echo "authenticated metrics did not become queryable before the deadline"
+            echo "authenticated metrics did not become queryable (start=${range_start}, end=${range_end}, step=${range_step}s)"
             cat "${RUNNER_TEMP}/api-metrics-range.json"
             cat "${RUNNER_TEMP}/api-http-metrics-range.json"
+            echo "VictoriaMetrics series for this collector:"
+            curl --fail --silent --show-error --max-time 5 --get \
+              --data-urlencode 'match[]={__name__=~"sentinel_collector_(heartbeat_total|http_response_seconds_count)",collector_id="dev-node-1",site_id="site-a"}' \
+              --data-urlencode "start=${range_start}" \
+              --data-urlencode "end=${range_end}" \
+              http://localhost:8428/api/v1/series || true
+            printf '\n'
             exit 1
           fi
 
@@ -333,6 +349,7 @@ jobs:
 
           python - "${RUNNER_TEMP}/api-http-metrics-range.json" <<'PY'
           import json
+          import os
           import sys
 
           payload = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -351,7 +368,7 @@ jobs:
                       raise SystemExit(f"raw target label reached API: {metric}")
                   matches.append(series)
           rendered = json.dumps(payload, sort_keys=True)
-          if "c2-03-storage-secret" in rendered or "http://127.0.0.1:18080/" in rendered:
+          if os.environ["HTTP_FIXTURE_TOKEN"] in rendered or "http://127.0.0.1:18080/" in rendered:
               raise SystemExit("raw HTTP target reached API response")
           if payload.get("data", {}).get("result_type") != "matrix" or len(matches) != 1:
               raise SystemExit(f"expected one bounded HTTP metric matrix, got: {payload}")
@@ -377,7 +394,7 @@ jobs:
             --data-urlencode "site_id=site-a" \
             --data-urlencode "start=${range_start}" \
             --data-urlencode "end=${range_end}" \
-            --data-urlencode "step=30" \
+            --data-urlencode "step=${range_step}" \
             -o "${RUNNER_TEMP}/api-unauthorized-metrics.json" \
             --write-out '%{http_code}' \
             http://localhost:8080/api/v1/metrics/range)"
@@ -507,7 +524,7 @@ jobs:
             test ! -f "${replayed_result}" || cat "${replayed_result}"
             exit 1
           fi
-          if grep --fixed-strings --quiet 'c2-03-storage-secret' \
+          if grep --fixed-strings --quiet "${HTTP_FIXTURE_TOKEN}" \
               "${outage_log}" "${replay_log}"; then
             echo "raw HTTP target leaked into collector logs"
             exit 1
